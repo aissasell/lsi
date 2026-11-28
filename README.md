@@ -22,6 +22,12 @@
 - **Editor & shell integration**: Open files in `$VISUAL`/`$EDITOR` and optionally `cd` on exit via `--cwd-file`.
 - **Customizable**: 7 built-in UI themes, 32 built-in syntax highlighting themes, plus optional `config.toml`, `themes/*.toml` (with customizable entry & selection text styles: `regular`, `bold`, `italic`, `underlined`, `barred`), `themes/*.tmTheme`, and `keybinds.toml`.
 
+## Prerequisites
+
+- Rust toolchain (Rust 1.88+ and Cargo) if building from source
+- A Nerd Font configured in your terminal emulator to render file and folder glyphs (or pass --no-icons / toggle i at runtime)
+- Optional video tools (ffmpegthumbnailer or ffmpeg / ffprobe) for extracting uncached video thumbnails and probing stream metadata (falls back to cached thumbnails or basic file metadata if absent)
+
 ## Installation
 
 **Linux & macOS (Shell):**
