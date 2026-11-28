@@ -24,9 +24,9 @@
 
 ## Prerequisites
 
-- Rust toolchain (Rust 1.88+ and Cargo) if building from source
-- A Nerd Font configured in your terminal emulator to render file and folder glyphs (or pass --no-icons / toggle i at runtime)
-- Optional video tools (ffmpegthumbnailer or ffmpeg / ffprobe) for extracting uncached video thumbnails and probing stream metadata (falls back to cached thumbnails or basic file metadata if absent)
+- **Rust toolchain** (**Rust 1.88+** and **Cargo**) if building from source
+- **A Nerd Font** configured in your terminal emulator to render file and folder glyphs (or pass `--no-icons` / toggle `i` at runtime)
+- Optional video tools (**ffmpegthumbnailer** or **ffmpeg** / **ffprobe**) for extracting uncached video thumbnails and probing stream metadata (falls back to cached thumbnails or basic file metadata if absent)
 
 ## Installation
 
