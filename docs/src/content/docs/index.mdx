@@ -23,7 +23,7 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 
 <CardGrid stagger>
  <Card title="Inline Viewport & Dynamic Height" icon="laptop">
-  Renders directly beneath your shell prompt, scaling dynamically with directory entries up to <code>--max-rows</code> (<code>-n</code>).
+  Renders directly beneath your shell prompt, scaling dynamically with directory entries up to <code>--max-rows</code> (<code>-n</code>), with optional <code>--list-on-exit</code> to print the full listing on quit.
  </Card>
  <Card title="eza-Inspired Columns & Nerd Fonts" icon="list-format">
   Displays per-character colorized permissions, human-readable sizes, owner/group names, modification timestamps, and Nerd Font glyphs for folders and file extensions.
@@ -38,6 +38,6 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
   Toggle an async preview pane with <code>v</code> or <code>Tab</code> (<code>syntect</code> highlighting, inline images, video thumbnails, <code>J</code>/<code>K</code> scroll), and filter entries live with <code>/</code>.
  </Card>
  <Card title="TOML Configuration, Keybindings & Themes" icon="setting">
-  Customize defaults in <code>~/.config/lsi/config.toml</code>, remap any shortcut in <code>~/.config/lsi/keybinds.toml</code>, and store named custom palettes in <code>~/.config/lsi/themes/</code> alongside 7 built-in themes.
+  Customize defaults in <code>~/.config/lsi/config.toml</code>, remap any shortcut in <code>~/.config/lsi/keybinds.toml</code>, and store named custom palettes (colors &amp; entry text styles) in <code>~/.config/lsi/themes/</code> alongside 7 built-in themes.
  </Card>
 </CardGrid>
