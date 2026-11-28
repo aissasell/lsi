@@ -12,7 +12,7 @@ By default, `lsi` dynamically sizes its inline viewport to fit the number of vis
 - **Standard mode** (`max_rows >= 6`): renders rounded borders (when `show_borders` is enabled), the column header row, visible entries, and the 2-line footer (when `show_footer` is enabled).
 - **Compact mode** (`max_rows < 6`): omits outer borders and collapses the footer to a single status/hint line so small inline heights remain usable.
 
-You can adjust the cap at launch (`lsi -n 12`), in `config.toml` (`max_rows = 12`), or toggle borders (`B`) and footer (`F`) interactively at runtime.
+You can adjust the cap at launch (`lsi -n 12`), in `config.toml` (`max_rows = 12`), or toggle borders (`B`) and footer (`F`) interactively at runtime. Enabling `list_on_exit = true` (or passing `--list-on-exit`) clears the inline TUI on quit and prints the full directory listing to stdout regardless of `--max-rows`.
 
 ## Scrolling & Tree Navigation
 
