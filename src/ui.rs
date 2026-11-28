@@ -1,5 +1,9 @@
+use std::io::{self, Write};
+
+use crossterm::queue;
+use crossterm::style::{Attribute, Color as CrosstermColor, SetAttribute, SetForegroundColor};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Cell, Clear, Paragraph, Row, Table, Wrap};
 use ratatui::Frame;
@@ -11,6 +15,11 @@ use crate::icons::{get_icon, IconCategory};
 use crate::keybinds::Keybinds;
 use crate::preview::PreviewData;
 use crate::theme::Theme;
+
+const ENTRY_TEXT_MODIFIERS: Modifier = Modifier::BOLD
+    .union(Modifier::ITALIC)
+    .union(Modifier::UNDERLINED)
+    .union(Modifier::CROSSED_OUT);
 
 /// Renders the entire `lsi` interface for the current frame.
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -78,6 +87,237 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     if app.input_mode == InputMode::Help {
         render_help_modal(frame, &theme, &app.keybinds, area);
+    }
+}
+
+/// Prints the full directory listing (`app.visible_entries`) directly to `out` with active theme colors,
+/// columns, and icons, ignoring `max_rows` and omitting interactive chrome/selection markers.
+pub fn write_listing<W: Write>(app: &App, out: &mut W) -> io::Result<()> {
+    let theme = app.theme();
+
+    if app.visible_entries.is_empty() {
+        let empty_hint = if app.search_query.is_empty() {
+            " (empty directory) "
+        } else {
+            " (no matching entries) "
+        };
+        let line = Line::from(Span::styled(empty_hint, Style::default().fg(theme.muted)));
+        write_styled_line(&line, out)?;
+        out.write_all(b"\n")?;
+        return out.flush();
+    }
+
+    let perm_w = 11_usize;
+    let size_w = if app.show_size {
+        app.visible_entries
+            .iter()
+            .map(|e| {
+                let (num, unit) = format_size(e.size, e.is_dir);
+                num.len() + unit.len()
+            })
+            .max()
+            .unwrap_or(4)
+            .max(4)
+    } else {
+        0
+    };
+    let (user_w, group_w) = if app.show_ownership {
+        let uw = app
+            .visible_entries
+            .iter()
+            .map(|e| e.owner.width())
+            .max()
+            .unwrap_or(4)
+            .max(4);
+        let gw = app
+            .visible_entries
+            .iter()
+            .map(|e| e.group.width())
+            .max()
+            .unwrap_or(5)
+            .max(5);
+        (uw, gw)
+    } else {
+        (0, 0)
+    };
+    let time_w = 16_usize;
+
+    let header_style = Style::default()
+        .fg(theme.muted)
+        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+
+    if app.show_permissions {
+        write_padded_cell(
+            &Line::from(Span::styled("Permissions", header_style)),
+            perm_w,
+            false,
+            out,
+        )?;
+        out.write_all(b" ")?;
+    }
+    if app.show_size {
+        write_padded_cell(
+            &Line::from(Span::styled("Size", header_style)),
+            size_w,
+            true,
+            out,
+        )?;
+        out.write_all(b" ")?;
+    }
+    if app.show_ownership {
+        write_padded_cell(
+            &Line::from(Span::styled("User", header_style)),
+            user_w,
+            false,
+            out,
+        )?;
+        out.write_all(b" ")?;
+        write_padded_cell(
+            &Line::from(Span::styled("Group", header_style)),
+            group_w,
+            false,
+            out,
+        )?;
+        out.write_all(b" ")?;
+    }
+    if app.show_time {
+        write_padded_cell(
+            &Line::from(Span::styled("Date Modified", header_style)),
+            time_w,
+            false,
+            out,
+        )?;
+        out.write_all(b" ")?;
+    }
+    write_styled_line(&Line::from(Span::styled("Name", header_style)), out)?;
+    out.write_all(b"\n")?;
+
+    for entry in &app.visible_entries {
+        if app.show_permissions {
+            let line = permission_line(entry, &theme);
+            write_padded_cell(&line, perm_w, false, out)?;
+            out.write_all(b" ")?;
+        }
+        if app.show_size {
+            let line = size_line(entry, &theme);
+            write_padded_cell(&line, size_w, true, out)?;
+            out.write_all(b" ")?;
+        }
+        if app.show_ownership {
+            let user_color = if entry.uid == app.current_uid {
+                theme.owner_self
+            } else {
+                theme.owner_other
+            };
+            let user_line = Line::from(Span::styled(
+                entry.owner.as_str(),
+                Style::default().fg(user_color),
+            ));
+            write_padded_cell(&user_line, user_w, false, out)?;
+            out.write_all(b" ")?;
+
+            let group_line = Line::from(Span::styled(
+                entry.group.as_str(),
+                Style::default().fg(theme.group_fg),
+            ));
+            write_padded_cell(&group_line, group_w, false, out)?;
+            out.write_all(b" ")?;
+        }
+        if app.show_time {
+            let time_line = Line::from(Span::styled(
+                format_time(entry.modified),
+                Style::default().fg(theme.date_fg),
+            ));
+            write_padded_cell(&time_line, time_w, false, out)?;
+            out.write_all(b" ")?;
+        }
+        let name = name_line(entry, app.show_icons, &theme);
+        write_styled_line(&name, out)?;
+        out.write_all(b"\n")?;
+    }
+
+    out.flush()
+}
+
+fn write_padded_cell<W: Write>(
+    line: &Line<'_>,
+    width: usize,
+    right_align: bool,
+    out: &mut W,
+) -> io::Result<()> {
+    let pad = width.saturating_sub(line.width());
+    if right_align && pad > 0 {
+        out.write_all(&vec![b' '; pad])?;
+    }
+    write_styled_line(line, out)?;
+    if !right_align && pad > 0 {
+        out.write_all(&vec![b' '; pad])?;
+    }
+    Ok(())
+}
+
+fn write_styled_line<W: Write>(line: &Line<'_>, out: &mut W) -> io::Result<()> {
+    for span in &line.spans {
+        let style = line.style.patch(span.style);
+        let mods = style.add_modifier;
+        let has_style = style.fg.is_some()
+            || mods.intersects(
+                Modifier::BOLD
+                    | Modifier::UNDERLINED
+                    | Modifier::ITALIC
+                    | Modifier::DIM
+                    | Modifier::CROSSED_OUT,
+            );
+
+        if let Some(fg) = style.fg {
+            queue!(out, SetForegroundColor(ratatui_to_crossterm_color(fg)))?;
+        }
+        if mods.contains(Modifier::BOLD) {
+            queue!(out, SetAttribute(Attribute::Bold))?;
+        }
+        if mods.contains(Modifier::DIM) {
+            queue!(out, SetAttribute(Attribute::Dim))?;
+        }
+        if mods.contains(Modifier::ITALIC) {
+            queue!(out, SetAttribute(Attribute::Italic))?;
+        }
+        if mods.contains(Modifier::UNDERLINED) {
+            queue!(out, SetAttribute(Attribute::Underlined))?;
+        }
+        if mods.contains(Modifier::CROSSED_OUT) {
+            queue!(out, SetAttribute(Attribute::CrossedOut))?;
+        }
+
+        out.write_all(span.content.as_bytes())?;
+
+        if has_style {
+            queue!(out, SetAttribute(Attribute::Reset))?;
+        }
+    }
+    Ok(())
+}
+
+const fn ratatui_to_crossterm_color(color: Color) -> CrosstermColor {
+    match color {
+        Color::Reset => CrosstermColor::Reset,
+        Color::Black => CrosstermColor::Black,
+        Color::Red => CrosstermColor::DarkRed,
+        Color::Green => CrosstermColor::DarkGreen,
+        Color::Yellow => CrosstermColor::DarkYellow,
+        Color::Blue => CrosstermColor::DarkBlue,
+        Color::Magenta => CrosstermColor::DarkMagenta,
+        Color::Cyan => CrosstermColor::DarkCyan,
+        Color::Gray => CrosstermColor::Grey,
+        Color::DarkGray => CrosstermColor::DarkGrey,
+        Color::LightRed => CrosstermColor::Red,
+        Color::LightGreen => CrosstermColor::Green,
+        Color::LightYellow => CrosstermColor::Yellow,
+        Color::LightBlue => CrosstermColor::Blue,
+        Color::LightMagenta => CrosstermColor::Magenta,
+        Color::LightCyan => CrosstermColor::Cyan,
+        Color::White => CrosstermColor::White,
+        Color::Rgb(r, g, b) => CrosstermColor::Rgb { r, g, b },
+        Color::Indexed(idx) => CrosstermColor::AnsiValue(idx),
     }
 }
 
@@ -183,6 +423,8 @@ fn render_table(
         Block::default().style(Style::default().bg(theme.bg).fg(theme.fg))
     };
 
+    let selected_mods = theme.styles.selected_fg;
+    let cleared_mods = ENTRY_TEXT_MODIFIERS.difference(selected_mods);
     let table = Table::new(rows, widths)
         .header(header_row)
         .block(block)
@@ -191,7 +433,8 @@ fn render_table(
             Style::default()
                 .bg(theme.selected_bg)
                 .fg(theme.selected_fg)
-                .add_modifier(Modifier::BOLD),
+                .add_modifier(selected_mods)
+                .remove_modifier(cleared_mods),
         )
         .highlight_symbol("❯ ");
 
@@ -290,12 +533,8 @@ fn name_line_marked<'a>(
     theme: &Theme,
 ) -> Line<'a> {
     let icon = get_icon(entry, show_icons);
-    let color = category_color(entry, icon.category, theme);
-
-    let mut name_style = Style::default().fg(color);
-    if entry.is_dir || entry.is_executable {
-        name_style = name_style.add_modifier(Modifier::BOLD);
-    }
+    let (color, modifiers) = category_color_and_style(entry, icon.category, theme);
+    let name_style = Style::default().fg(color).add_modifier(modifiers);
 
     let mut spans = Vec::new();
     if is_selected {
@@ -335,15 +574,15 @@ fn name_line_marked<'a>(
             } else {
                 theme.muted
             };
-            let target_color = if entry.symlink_broken {
-                theme.broken_symlink_fg
+            let (target_color, target_mods) = if entry.symlink_broken {
+                (theme.broken_symlink_fg, theme.styles.broken_symlink_fg)
             } else {
-                theme.symlink_fg
+                (theme.symlink_fg, theme.styles.symlink_fg)
             };
             spans.push(Span::styled(" -> ", Style::default().fg(arrow_color)));
             spans.push(Span::styled(
                 target.display().to_string(),
-                Style::default().fg(target_color),
+                Style::default().fg(target_color).add_modifier(target_mods),
             ));
         }
     }
@@ -351,28 +590,28 @@ fn name_line_marked<'a>(
     Line::from(spans)
 }
 
-fn category_color(
+fn category_color_and_style(
     entry: &FileEntry,
     category: IconCategory,
     theme: &Theme,
-) -> ratatui::style::Color {
+) -> (Color, Modifier) {
     if entry.symlink_broken {
-        return theme.broken_symlink_fg;
+        return (theme.broken_symlink_fg, theme.styles.broken_symlink_fg);
     }
     if entry.is_hidden && !entry.is_dir {
-        return theme.hidden_fg;
+        return (theme.hidden_fg, theme.styles.hidden_fg);
     }
     match category {
-        IconCategory::Directory => theme.dir_fg,
-        IconCategory::Symlink => theme.symlink_fg,
-        IconCategory::BrokenSymlink => theme.broken_symlink_fg,
-        IconCategory::Executable => theme.exec_fg,
-        IconCategory::Code => theme.code_fg,
-        IconCategory::Config => theme.config_fg,
-        IconCategory::Document => theme.doc_fg,
-        IconCategory::Archive => theme.archive_fg,
-        IconCategory::Media => theme.media_fg,
-        IconCategory::Regular => theme.file_fg,
+        IconCategory::Directory => (theme.dir_fg, theme.styles.dir_fg),
+        IconCategory::Symlink => (theme.symlink_fg, theme.styles.symlink_fg),
+        IconCategory::BrokenSymlink => (theme.broken_symlink_fg, theme.styles.broken_symlink_fg),
+        IconCategory::Executable => (theme.exec_fg, theme.styles.exec_fg),
+        IconCategory::Code => (theme.code_fg, theme.styles.code_fg),
+        IconCategory::Config => (theme.config_fg, theme.styles.config_fg),
+        IconCategory::Document => (theme.doc_fg, theme.styles.doc_fg),
+        IconCategory::Archive => (theme.archive_fg, theme.styles.archive_fg),
+        IconCategory::Media => (theme.media_fg, theme.styles.media_fg),
+        IconCategory::Regular => (theme.file_fg, theme.styles.file_fg),
     }
 }
 
@@ -664,7 +903,7 @@ fn render_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, compac
         let total = app.visible_entries.len();
         let pos = match app.table_state.selected() {
             Some(idx) if total > 0 => format!("[{}/{}]", idx + 1, total),
-            _ => "[0/0]".to_string(),
+            _ => format!("[0/{total}]"),
         };
 
         let mut spans = vec![Span::styled(
@@ -1305,6 +1544,255 @@ toggle_help = "F1"
         assert!(meta_out.contains("Install ffmpeg"));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn write_listing_outputs_all_entries_beyond_max_rows_without_chrome_or_markers() {
+        let base = std::env::temp_dir().join(format!("lsi_list_on_exit_ui_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::write(base.join("src/main.rs"), "fn main() {}\n").unwrap();
+        for idx in 1..=10 {
+            fs::write(base.join(format!("file_{idx:02}.txt")), "hello\n").unwrap();
+        }
+
+        let args = Args::try_parse_from([
+            "lsi",
+            "-l",
+            "--preview",
+            "--list-on-exit",
+            "-n",
+            "4",
+            base.to_str().unwrap(),
+        ])
+        .unwrap();
+        let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
+        assert!(app.list_on_exit);
+        assert_eq!(app.max_rows, 4);
+        assert_eq!(app.visible_entries.len(), 11);
+
+        let initial_backend = TestBackend::new(100, app.desired_inline_height());
+        let mut initial_terminal = Terminal::new(initial_backend).unwrap();
+        initial_terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        app.wait_for_preview_for_test(std::time::Duration::from_secs(2));
+
+        // Populate clipboard, multi-select marker, and help modal before clean exit
+        app.handle_key(KeyEvent::from(KeyCode::Char('y')));
+        app.handle_key(KeyEvent::from(KeyCode::Char(' ')));
+        app.handle_key(KeyEvent::from(KeyCode::Char('?')));
+
+        app.prepare_list_on_exit();
+
+        let mut raw_buf = Vec::new();
+        write_listing(&app, &mut raw_buf).unwrap();
+        let raw_out = String::from_utf8(raw_buf).unwrap();
+        assert!(raw_out.contains("\x1b["));
+
+        let out = strip_ansi(&raw_out);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 12); // 1 header row + all 11 entries
+        assert!(lines[0].contains("Permissions"));
+        assert!(lines[0].contains("Size"));
+        assert!(lines[0].contains("User"));
+        assert!(lines[0].contains("Group"));
+        assert!(lines[0].contains("Date Modified"));
+        assert!(lines[0].contains("Name"));
+
+        assert!(out.contains("src"));
+        for idx in 1..=10 {
+            assert!(
+                out.contains(&format!("file_{idx:02}.txt")),
+                "missing file_{idx:02}.txt in output"
+            );
+        }
+
+        assert!(!out.contains('❯'));
+        assert!(!out.contains("main.rs"));
+        assert!(!out.contains('╭'));
+        assert!(!out.contains('╰'));
+        assert!(!out.contains('│'));
+        assert!(!out.contains("?:Help"));
+        assert!(!out.contains("[0/"));
+        assert!(!out.contains("[1/"));
+        assert!(!out.contains("lsi Keybinds"));
+        assert!(!out.contains("● "));
+        assert!(!out.contains("+ "));
+
+        // Empty directory still renders cleanly
+        let empty_dir = base.join("empty_sub");
+        fs::create_dir_all(&empty_dir).unwrap();
+        let empty_args = Args::try_parse_from([
+            "lsi",
+            "--list-on-exit",
+            empty_dir.to_str().unwrap(),
+        ])
+        .unwrap();
+        let empty_app = App::new_with_config(empty_args, LoadedConfig::default()).unwrap();
+        let mut empty_buf = Vec::new();
+        write_listing(&empty_app, &mut empty_buf).unwrap();
+        let empty_out = strip_ansi(&String::from_utf8(empty_buf).unwrap());
+        assert_eq!(empty_out.trim(), "(empty directory)");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn renders_custom_entry_styles_highlight_override_and_list_on_exit_ansi() {
+        use crate::theme::Theme;
+
+        let base = std::env::temp_dir().join(format!("lsi_styled_ui_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::write(base.join("README.md"), "# docs\n").unwrap();
+        fs::write(base.join("main.rs"), "fn main() {}\n").unwrap();
+        fs::write(base.join("datafile"), "plain\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/nonexistent/missing_target", base.join("broken_link"))
+            .unwrap();
+
+        let custom_theme = Theme::from_toml_str(
+            r##"
+            selected_fg = ["#ffffff", "regular"]
+            dir_fg = ["#89b4fa", "regular"]
+            doc_fg = ["#61afef", "underlined"]
+            code_fg = ["#e5c07b", "bold", "italic"]
+            file_fg = ["#dce0e8", "barred"]
+            broken_symlink_fg = ["#f38ba8", "barred"]
+        "##,
+        )
+        .unwrap();
+
+        let loaded = LoadedConfig {
+            custom_theme: Some(custom_theme),
+            custom_theme_name: Some("styled".to_string()),
+            ..LoadedConfig::default()
+        };
+        let args = Args::try_parse_from([
+            "lsi",
+            "--theme",
+            "styled",
+            "--no-borders",
+            "--no-footer",
+            base.to_str().unwrap(),
+        ])
+        .unwrap();
+        let mut app = App::new_with_config(args, loaded).unwrap();
+
+        // Select 'src' initially (row 0), leaving file entries unselected so we inspect their own styles
+        assert_eq!(app.selected_entry().unwrap().name, "src");
+
+        let backend = TestBackend::new(100, 12);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+        let find_row_with = |term: &Terminal<TestBackend>, needle: &str| -> u16 {
+            let buf = term.backend().buffer();
+            for y in 0..buf.area.height {
+                let row: String = (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect();
+                if row.contains(needle) {
+                    return y;
+                }
+            }
+            panic!("could not find row containing '{needle}'");
+        };
+
+        let find_substr_x = |term: &Terminal<TestBackend>, y: u16, needle: &str| -> u16 {
+            let buf = term.backend().buffer();
+            let row: String = (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect();
+            let byte_pos = row.find(needle).unwrap();
+            row[..byte_pos].chars().count() as u16
+        };
+
+        // Unselected README.md -> UNDERLINED; icon & size remain unstyled
+        let doc_y = find_row_with(&terminal, "README.md");
+        let doc_x = find_substr_x(&terminal, doc_y, "README.md");
+        let buf = terminal.backend().buffer();
+        assert_eq!(buf[(doc_x, doc_y)].modifier, Modifier::UNDERLINED);
+        // Size column cell (at x=0) and icon cell (before filename) stay unstyled
+        assert_eq!(buf[(0, doc_y)].modifier, Modifier::empty());
+        assert_eq!(buf[(doc_x - 2, doc_y)].modifier, Modifier::empty());
+
+        // Unselected main.rs -> BOLD | ITALIC
+        let code_y = find_row_with(&terminal, "main.rs");
+        let code_x = find_substr_x(&terminal, code_y, "main.rs");
+        assert_eq!(
+            buf[(code_x, code_y)].modifier,
+            Modifier::BOLD | Modifier::ITALIC
+        );
+
+        // Unselected datafile -> CROSSED_OUT
+        let file_y = find_row_with(&terminal, "datafile");
+        let file_x = find_substr_x(&terminal, file_y, "datafile");
+        assert_eq!(buf[(file_x, file_y)].modifier, Modifier::CROSSED_OUT);
+
+        #[cfg(unix)]
+        {
+            let link_y = find_row_with(&terminal, "broken_link");
+            let link_x = find_substr_x(&terminal, link_y, "broken_link");
+            let arrow_x = find_substr_x(&terminal, link_y, "->");
+            let target_x = find_substr_x(&terminal, link_y, "missing_target");
+            assert_eq!(buf[(link_x, link_y)].modifier, Modifier::CROSSED_OUT);
+            assert_eq!(buf[(arrow_x, link_y)].modifier, Modifier::empty());
+            assert_eq!(buf[(target_x, link_y)].modifier, Modifier::CROSSED_OUT);
+        }
+
+        // Move selection to 'datafile' and verify selected_fg ("regular") overrides CROSSED_OUT
+        let datafile_idx = app
+            .visible_entries
+            .iter()
+            .position(|e| e.name == "datafile")
+            .unwrap();
+        app.move_selection(datafile_idx as isize);
+        assert_eq!(app.selected_entry().unwrap().name, "datafile");
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buf_after = terminal.backend().buffer();
+        let file_y2 = find_row_with(&terminal, "datafile");
+        let file_x2 = find_substr_x(&terminal, file_y2, "datafile");
+        assert_eq!(buf_after[(file_x2, file_y2)].modifier, Modifier::empty());
+
+        // Unselected 'src' keeps dir_fg ("regular") -> Modifier::empty()
+        let src_y = find_row_with(&terminal, "src");
+        let src_x = find_substr_x(&terminal, src_y, "src");
+        assert_eq!(buf_after[(src_x, src_y)].modifier, Modifier::empty());
+
+        // Switch selected_fg to italic and verify highlight overrides BOLD|UNDERLINED|CROSSED_OUT with ITALIC
+        app.custom_theme.as_mut().unwrap().styles.selected_fg = Modifier::ITALIC;
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buf_italic = terminal.backend().buffer();
+        assert_eq!(buf_italic[(file_x2, file_y2)].modifier, Modifier::ITALIC);
+
+        // Verify write_listing emits ANSI SGR codes including CrossedOut (\x1b[9m)
+        let mut raw_buf = Vec::new();
+        write_listing(&app, &mut raw_buf).unwrap();
+        let raw_out = String::from_utf8(raw_buf).unwrap();
+        assert!(raw_out.contains("\x1b[9m"), "missing SGR CrossedOut in {raw_out:?}");
+        assert!(raw_out.contains("\x1b[4m"), "missing SGR Underlined in {raw_out:?}");
+        assert!(raw_out.contains("\x1b[3m"), "missing SGR Italic in {raw_out:?}");
+        assert!(raw_out.contains("\x1b[1m"), "missing SGR Bold in {raw_out:?}");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    fn strip_ansi(input: &str) -> String {
+        let mut out = String::with_capacity(input.len());
+        let mut chars = input.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\x1b' && chars.peek() == Some(&'[') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        out
     }
 
     fn buffer_to_string(terminal: &Terminal<TestBackend>) -> String {

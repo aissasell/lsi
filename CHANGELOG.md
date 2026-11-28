@@ -5,6 +5,13 @@ All notable changes to `lsi` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Customizable entry & selection text styles (`src/theme.rs`, `src/ui.rs`)**: Added optional array syntax (`["<color>", "<style>", ...]`, `[[r, g, b], "<style>", ...]`, or style-only `["<style>"]`) for the 12 entry and selection foreground keys (`selected_fg`, `dir_fg`, `symlink_fg`, `broken_symlink_fg`, `exec_fg`, `hidden_fg`, `file_fg`, `code_fg`, `config_fg`, `doc_fg`, `archive_fg`, `media_fg`) in `themes/*.toml`, supporting `regular`, `bold`, `italic`, `underlined`, and `barred` (including `--list-on-exit` ANSI output and `selected_fg` highlight override).
+- **List on exit option (`src/config.rs`, `src/cli.rs`, `src/app.rs`, `src/ui.rs`, `src/main.rs`)**: Added `list_on_exit` in `config.toml` (default `false`) along with `--list-on-exit` and `--no-list-on-exit` CLI overrides. When enabled, quitting `lsi` clears the inline TUI (closing previews, modals, borders, footer, selection highlights, and multi-select/clipboard markers) and prints the full directory listing with active theme colors, columns, and icons directly to stdout regardless of `max_rows` or viewport height.
+
 ## [1.4.0] - 2026-11-26
 
 ### Added

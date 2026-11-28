@@ -1,6 +1,6 @@
 [package]
 name = "lsi"
-version = "1.4.0"
+version = "1.4.2"
 edition = "2021"
 description = "An interactive eza-like terminal file explorer with Nerd Fonts and themes"
 repository = "https://github.com/aissasell/lsi"

@@ -103,6 +103,14 @@ pub struct Args {
     #[arg(long = "no-footer", overrides_with = "footer")]
     pub no_footer: bool,
 
+    /// Clear the interface and list the full directory contents on exit (ignores --max-rows)
+    #[arg(long = "list-on-exit", overrides_with = "no_list_on_exit")]
+    pub list_on_exit: bool,
+
+    /// Keep the interactive interface as-is on exit
+    #[arg(long = "no-list-on-exit", overrides_with = "list_on_exit")]
+    pub no_list_on_exit: bool,
+
     /// Initial color theme (built-in name or custom file in $HOME/.config/lsi/themes/<name>.toml; defaults to eza-dark)
     #[arg(long = "theme", value_name = "THEME")]
     pub theme: Option<String>,
@@ -194,6 +202,17 @@ impl Args {
         }
     }
 
+    /// Explicit CLI override for list-on-exit mode, if provided.
+    pub const fn list_on_exit_override(&self) -> Option<bool> {
+        if self.no_list_on_exit {
+            Some(false)
+        } else if self.list_on_exit {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
     /// Explicit CLI override for directories-first grouping, if provided.
     pub const fn dirs_first_override(&self) -> Option<bool> {
         if self.no_dirs_first {
@@ -222,6 +241,7 @@ mod tests {
         assert_eq!(args.show_icons_override(), None);
         assert_eq!(args.show_borders_override(), None);
         assert_eq!(args.show_footer_override(), None);
+        assert_eq!(args.list_on_exit_override(), None);
         assert_eq!(args.theme, None);
         assert_eq!(args.sort, None);
         assert!(!args.reverse);
@@ -247,6 +267,7 @@ mod tests {
             "--no-icons",
             "--no-borders",
             "--no-footer",
+            "--list-on-exit",
             "--preview",
             "/tmp",
         ])
@@ -260,6 +281,7 @@ mod tests {
         assert_eq!(args.show_icons_override(), Some(false));
         assert_eq!(args.show_borders_override(), Some(false));
         assert_eq!(args.show_footer_override(), Some(false));
+        assert_eq!(args.list_on_exit_override(), Some(true));
         assert_eq!(args.theme, Some("catppuccin".to_string()));
         assert_eq!(args.sort, Some(SortField::Size));
         assert!(args.reverse);
@@ -314,12 +336,15 @@ mod tests {
             "--icons",
             "--no-dirs-first",
             "--dirs-first",
+            "--list-on-exit",
+            "--no-list-on-exit",
         ])
         .expect("mutually overriding toggles parse");
         assert_eq!(toggle_args.show_borders_override(), Some(true));
         assert_eq!(toggle_args.show_footer_override(), Some(true));
         assert_eq!(toggle_args.show_icons_override(), Some(true));
         assert_eq!(toggle_args.dirs_first_override(), Some(true));
+        assert_eq!(toggle_args.list_on_exit_override(), Some(false));
         assert_eq!(toggle_args.cwd_file, None);
 
         let cwd_args =

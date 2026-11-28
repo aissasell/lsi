@@ -49,7 +49,12 @@ fn main() -> Result<()> {
 
     match run_result {
         Ok(change_dir) => {
-            println!();
+            if app.list_on_exit {
+                let mut stdout = io::stdout().lock();
+                ui::write_listing(&app, &mut stdout)?;
+            } else {
+                println!();
+            }
             app.write_cwd_file(cwd_file.as_deref(), change_dir)?;
             Ok(())
         }
@@ -93,7 +98,12 @@ fn run_event_loop(app: &mut App) -> Result<bool> {
                     if app.uses_kitty_graphics() {
                         clear_terminal_graphics(&mut io::stdout(), true)?;
                     }
-                    finalize_inline_exit(&mut terminal)?;
+                    if app.list_on_exit {
+                        app.prepare_list_on_exit();
+                        clear_inline_exit(&mut terminal)?;
+                    } else {
+                        finalize_inline_exit(&mut terminal)?;
+                    }
                     return Ok(change_dir);
                 }
                 AppAction::OpenEditor(path) => {
@@ -157,6 +167,15 @@ fn restore_terminal_modes() -> io::Result<()> {
     let mouse_res = execute!(io::stdout(), DisableMouseCapture, Show);
     let raw_res = disable_raw_mode();
     mouse_res.and(raw_res)
+}
+
+fn clear_inline_exit(terminal: &mut InlineTerminal) -> io::Result<()> {
+    let origin = terminal.get_frame().area().as_position();
+    terminal.clear()?;
+    terminal.set_cursor_position(origin)?;
+    terminal.show_cursor()?;
+    terminal.backend_mut().flush()?;
+    Ok(())
 }
 
 fn finalize_inline_exit(terminal: &mut InlineTerminal) -> io::Result<()> {

@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier};
 use serde::Deserialize;
 
 /// Built-in and custom color themes supported by `lsi`.
@@ -135,6 +135,7 @@ impl ThemeName {
                 owner_other: Color::Rgb(209, 154, 102),
                 group_fg: Color::Rgb(171, 178, 191),
                 date_fg: Color::Rgb(86, 182, 194),
+                styles: EntryStyles::default_styles(),
             },
             Self::Catppuccin => Theme {
                 name: self,
@@ -170,6 +171,7 @@ impl ThemeName {
                 owner_other: Color::Rgb(250, 179, 135),
                 group_fg: Color::Rgb(186, 194, 222),
                 date_fg: Color::Rgb(137, 220, 235),
+                styles: EntryStyles::default_styles(),
             },
             Self::Dracula => Theme {
                 name: self,
@@ -205,6 +207,7 @@ impl ThemeName {
                 owner_other: Color::Rgb(255, 85, 85),
                 group_fg: Color::Rgb(248, 248, 242),
                 date_fg: Color::Rgb(189, 147, 249),
+                styles: EntryStyles::default_styles(),
             },
             Self::Nord => Theme {
                 name: self,
@@ -240,6 +243,7 @@ impl ThemeName {
                 owner_other: Color::Rgb(208, 135, 112),
                 group_fg: Color::Rgb(216, 222, 233),
                 date_fg: Color::Rgb(136, 192, 208),
+                styles: EntryStyles::default_styles(),
             },
             Self::Gruvbox => Theme {
                 name: self,
@@ -275,6 +279,7 @@ impl ThemeName {
                 owner_other: Color::Rgb(254, 128, 25),
                 group_fg: Color::Rgb(213, 196, 161),
                 date_fg: Color::Rgb(142, 192, 124),
+                styles: EntryStyles::default_styles(),
             },
             Self::TokyoNight => Theme {
                 name: self,
@@ -310,6 +315,7 @@ impl ThemeName {
                 owner_other: Color::Rgb(255, 158, 100),
                 group_fg: Color::Rgb(169, 177, 214),
                 date_fg: Color::Rgb(125, 207, 255),
+                styles: EntryStyles::default_styles(),
             },
             Self::SolarizedLight => Theme {
                 name: self,
@@ -345,7 +351,45 @@ impl ThemeName {
                 owner_other: Color::Rgb(203, 75, 22),
                 group_fg: Color::Rgb(101, 123, 131),
                 date_fg: Color::Rgb(42, 161, 152),
+                styles: EntryStyles::default_styles(),
             },
+        }
+    }
+}
+
+/// Configurable text modifiers for entry foregrounds and row selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryStyles {
+    pub selected_fg: Modifier,
+    pub dir_fg: Modifier,
+    pub symlink_fg: Modifier,
+    pub broken_symlink_fg: Modifier,
+    pub exec_fg: Modifier,
+    pub hidden_fg: Modifier,
+    pub file_fg: Modifier,
+    pub code_fg: Modifier,
+    pub config_fg: Modifier,
+    pub doc_fg: Modifier,
+    pub archive_fg: Modifier,
+    pub media_fg: Modifier,
+}
+
+impl EntryStyles {
+    /// Default entry text styles matching built-in themes (`bold` on `selected_fg`, `dir_fg`, `exec_fg`).
+    pub const fn default_styles() -> Self {
+        Self {
+            selected_fg: Modifier::BOLD,
+            dir_fg: Modifier::BOLD,
+            symlink_fg: Modifier::empty(),
+            broken_symlink_fg: Modifier::empty(),
+            exec_fg: Modifier::BOLD,
+            hidden_fg: Modifier::empty(),
+            file_fg: Modifier::empty(),
+            code_fg: Modifier::empty(),
+            config_fg: Modifier::empty(),
+            doc_fg: Modifier::empty(),
+            archive_fg: Modifier::empty(),
+            media_fg: Modifier::empty(),
         }
     }
 }
@@ -394,6 +438,8 @@ pub struct Theme {
     pub group_fg: Color,
 
     pub date_fg: Color,
+
+    pub styles: EntryStyles,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -401,6 +447,41 @@ pub struct Theme {
 enum ColorSpec {
     Str(String),
     Rgb([u8; 3]),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum StyleArrayItem {
+    Str(String),
+    Rgb([u8; 3]),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum StyledColorSpec {
+    Str(String),
+    Rgb([u8; 3]),
+    Array(Vec<StyleArrayItem>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StyleToken {
+    Regular,
+    Bold,
+    Italic,
+    Underlined,
+    Barred,
+}
+
+fn parse_style_token(raw: &str) -> Option<StyleToken> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "regular" => Some(StyleToken::Regular),
+        "bold" => Some(StyleToken::Bold),
+        "italic" => Some(StyleToken::Italic),
+        "underlined" => Some(StyleToken::Underlined),
+        "barred" => Some(StyleToken::Barred),
+        _ => None,
+    }
 }
 
 impl ColorSpec {
@@ -489,22 +570,22 @@ struct ThemeConfig {
     footer_fg: Option<ColorSpec>,
     border: Option<ColorSpec>,
     selected_bg: Option<ColorSpec>,
-    selected_fg: Option<ColorSpec>,
+    selected_fg: Option<StyledColorSpec>,
     accent: Option<ColorSpec>,
     muted: Option<ColorSpec>,
 
-    dir_fg: Option<ColorSpec>,
-    symlink_fg: Option<ColorSpec>,
-    broken_symlink_fg: Option<ColorSpec>,
-    exec_fg: Option<ColorSpec>,
-    hidden_fg: Option<ColorSpec>,
-    file_fg: Option<ColorSpec>,
+    dir_fg: Option<StyledColorSpec>,
+    symlink_fg: Option<StyledColorSpec>,
+    broken_symlink_fg: Option<StyledColorSpec>,
+    exec_fg: Option<StyledColorSpec>,
+    hidden_fg: Option<StyledColorSpec>,
+    file_fg: Option<StyledColorSpec>,
 
-    code_fg: Option<ColorSpec>,
-    config_fg: Option<ColorSpec>,
-    doc_fg: Option<ColorSpec>,
-    archive_fg: Option<ColorSpec>,
-    media_fg: Option<ColorSpec>,
+    code_fg: Option<StyledColorSpec>,
+    config_fg: Option<StyledColorSpec>,
+    doc_fg: Option<StyledColorSpec>,
+    archive_fg: Option<StyledColorSpec>,
+    media_fg: Option<StyledColorSpec>,
 
     perm_dir: Option<ColorSpec>,
     perm_read: Option<ColorSpec>,
@@ -530,6 +611,82 @@ fn resolve_opt_color(spec: Option<ColorSpec>, default: Color) -> Result<Color> {
     }
 }
 
+fn resolve_opt_styled_color(
+    spec: Option<StyledColorSpec>,
+    default_color: Color,
+    default_style: Modifier,
+) -> Result<(Color, Modifier)> {
+    match spec {
+        None => Ok((default_color, default_style)),
+        Some(StyledColorSpec::Str(raw)) => Ok((parse_color_str(&raw)?, default_style)),
+        Some(StyledColorSpec::Rgb([r, g, b])) => Ok((Color::Rgb(r, g, b), default_style)),
+        Some(StyledColorSpec::Array(items)) => {
+            if items.is_empty() {
+                bail!("Empty style array");
+            }
+
+            let (color, style_items) = match &items[0] {
+                StyleArrayItem::Rgb([r, g, b]) => (Color::Rgb(*r, *g, *b), &items[1..]),
+                StyleArrayItem::Str(raw) => {
+                    if parse_style_token(raw).is_some() {
+                        (default_color, &items[..])
+                    } else if let Ok(c) = parse_color_str(raw) {
+                        (c, &items[1..])
+                    } else {
+                        bail!("Unknown color or text style '{raw}'");
+                    }
+                }
+            };
+
+            if style_items.is_empty() {
+                return Ok((color, default_style));
+            }
+
+            let mut has_regular = false;
+            let mut has_bold = false;
+            let mut has_italic = false;
+            let mut has_underlined = false;
+            let mut has_barred = false;
+
+            for item in style_items {
+                match item {
+                    StyleArrayItem::Rgb(_) => {
+                        bail!("RGB color must be the first element in a style array");
+                    }
+                    StyleArrayItem::Str(raw) => match parse_style_token(raw) {
+                        Some(StyleToken::Regular) => has_regular = true,
+                        Some(StyleToken::Bold) => has_bold = true,
+                        Some(StyleToken::Italic) => has_italic = true,
+                        Some(StyleToken::Underlined) => has_underlined = true,
+                        Some(StyleToken::Barred) => has_barred = true,
+                        None => {
+                            if parse_color_str(raw).is_ok() {
+                                bail!("Color '{raw}' must be the first element in a style array");
+                            }
+                            bail!("Unknown text style '{raw}'");
+                        }
+                    },
+                }
+            }
+
+            let mut mods = Modifier::empty();
+            if has_bold && !has_regular {
+                mods |= Modifier::BOLD;
+            }
+            if has_italic {
+                mods |= Modifier::ITALIC;
+            }
+            if has_underlined {
+                mods |= Modifier::UNDERLINED;
+            }
+            if has_barred {
+                mods |= Modifier::CROSSED_OUT;
+            }
+            Ok((color, mods))
+        }
+    }
+}
+
 impl Theme {
     /// Returns `true` when the palette background has light luminance.
     pub const fn is_light(&self) -> bool {
@@ -540,10 +697,38 @@ impl Theme {
         }
     }
 
-    /// Parses a custom theme from TOML content, merging omitted colors from `eza-dark`.
+    /// Parses a custom theme from TOML content, merging omitted colors and styles from `eza-dark`.
     pub fn from_toml_str(content: &str) -> Result<Self> {
         let cfg: ThemeConfig = toml::from_str(content).context("Failed to parse theme file")?;
         let base = ThemeName::EzaDark.palette();
+
+        let (selected_fg, selected_fg_style) =
+            resolve_opt_styled_color(cfg.selected_fg, base.selected_fg, base.styles.selected_fg)?;
+        let (dir_fg, dir_fg_style) =
+            resolve_opt_styled_color(cfg.dir_fg, base.dir_fg, base.styles.dir_fg)?;
+        let (symlink_fg, symlink_fg_style) =
+            resolve_opt_styled_color(cfg.symlink_fg, base.symlink_fg, base.styles.symlink_fg)?;
+        let (broken_symlink_fg, broken_symlink_fg_style) = resolve_opt_styled_color(
+            cfg.broken_symlink_fg,
+            base.broken_symlink_fg,
+            base.styles.broken_symlink_fg,
+        )?;
+        let (exec_fg, exec_fg_style) =
+            resolve_opt_styled_color(cfg.exec_fg, base.exec_fg, base.styles.exec_fg)?;
+        let (hidden_fg, hidden_fg_style) =
+            resolve_opt_styled_color(cfg.hidden_fg, base.hidden_fg, base.styles.hidden_fg)?;
+        let (file_fg, file_fg_style) =
+            resolve_opt_styled_color(cfg.file_fg, base.file_fg, base.styles.file_fg)?;
+        let (code_fg, code_fg_style) =
+            resolve_opt_styled_color(cfg.code_fg, base.code_fg, base.styles.code_fg)?;
+        let (config_fg, config_fg_style) =
+            resolve_opt_styled_color(cfg.config_fg, base.config_fg, base.styles.config_fg)?;
+        let (doc_fg, doc_fg_style) =
+            resolve_opt_styled_color(cfg.doc_fg, base.doc_fg, base.styles.doc_fg)?;
+        let (archive_fg, archive_fg_style) =
+            resolve_opt_styled_color(cfg.archive_fg, base.archive_fg, base.styles.archive_fg)?;
+        let (media_fg, media_fg_style) =
+            resolve_opt_styled_color(cfg.media_fg, base.media_fg, base.styles.media_fg)?;
 
         Ok(Self {
             name: ThemeName::Custom,
@@ -553,20 +738,20 @@ impl Theme {
             footer_fg: resolve_opt_color(cfg.footer_fg, base.footer_fg)?,
             border: resolve_opt_color(cfg.border, base.border)?,
             selected_bg: resolve_opt_color(cfg.selected_bg, base.selected_bg)?,
-            selected_fg: resolve_opt_color(cfg.selected_fg, base.selected_fg)?,
+            selected_fg,
             accent: resolve_opt_color(cfg.accent, base.accent)?,
             muted: resolve_opt_color(cfg.muted, base.muted)?,
-            dir_fg: resolve_opt_color(cfg.dir_fg, base.dir_fg)?,
-            symlink_fg: resolve_opt_color(cfg.symlink_fg, base.symlink_fg)?,
-            broken_symlink_fg: resolve_opt_color(cfg.broken_symlink_fg, base.broken_symlink_fg)?,
-            exec_fg: resolve_opt_color(cfg.exec_fg, base.exec_fg)?,
-            hidden_fg: resolve_opt_color(cfg.hidden_fg, base.hidden_fg)?,
-            file_fg: resolve_opt_color(cfg.file_fg, base.file_fg)?,
-            code_fg: resolve_opt_color(cfg.code_fg, base.code_fg)?,
-            config_fg: resolve_opt_color(cfg.config_fg, base.config_fg)?,
-            doc_fg: resolve_opt_color(cfg.doc_fg, base.doc_fg)?,
-            archive_fg: resolve_opt_color(cfg.archive_fg, base.archive_fg)?,
-            media_fg: resolve_opt_color(cfg.media_fg, base.media_fg)?,
+            dir_fg,
+            symlink_fg,
+            broken_symlink_fg,
+            exec_fg,
+            hidden_fg,
+            file_fg,
+            code_fg,
+            config_fg,
+            doc_fg,
+            archive_fg,
+            media_fg,
             perm_dir: resolve_opt_color(cfg.perm_dir, base.perm_dir)?,
             perm_read: resolve_opt_color(cfg.perm_read, base.perm_read)?,
             perm_write: resolve_opt_color(cfg.perm_write, base.perm_write)?,
@@ -579,6 +764,20 @@ impl Theme {
             owner_other: resolve_opt_color(cfg.owner_other, base.owner_other)?,
             group_fg: resolve_opt_color(cfg.group_fg, base.group_fg)?,
             date_fg: resolve_opt_color(cfg.date_fg, base.date_fg)?,
+            styles: EntryStyles {
+                selected_fg: selected_fg_style,
+                dir_fg: dir_fg_style,
+                symlink_fg: symlink_fg_style,
+                broken_symlink_fg: broken_symlink_fg_style,
+                exec_fg: exec_fg_style,
+                hidden_fg: hidden_fg_style,
+                file_fg: file_fg_style,
+                code_fg: code_fg_style,
+                config_fg: config_fg_style,
+                doc_fg: doc_fg_style,
+                archive_fg: archive_fg_style,
+                media_fg: media_fg_style,
+            },
         })
     }
 }
@@ -649,5 +848,91 @@ mod tests {
         assert_eq!(theme.muted, Color::Reset);
         // Unspecified fields fall back to EzaDark
         assert_eq!(theme.code_fg, ThemeName::EzaDark.palette().code_fg);
+        assert_eq!(theme.styles, EntryStyles::default_styles());
+    }
+
+    #[test]
+    fn parses_custom_entry_text_styles_and_conflict_rules() {
+        let base = ThemeName::EzaDark.palette();
+        let toml_str = r##"
+            selected_fg = ["#ffffff", "regular"]
+            dir_fg = [[97, 175, 239], "BOLD", "Italic"]
+            symlink_fg = ["#56b6c2"]
+            broken_symlink_fg = ["Barred"]
+            exec_fg = "#98c379"
+            hidden_fg = ["regular"]
+            file_fg = ["#dce0e8", "italic", "underlined"]
+            code_fg = ["#e5c07b", "bold", "italic", "underlined", "barred"]
+            config_fg = ["#fab387", "regular", "bold"]
+            doc_fg = ["#61afef", "Underlined"]
+            archive_fg = ["#e06c75", "bold", "regular", "italic"]
+            media_fg = ["rgb(198, 120, 221)", "barred", "bold"]
+        "##;
+
+        let theme = Theme::from_toml_str(toml_str).expect("valid styled theme");
+        assert_eq!(theme.selected_fg, Color::Rgb(0xff, 0xff, 0xff));
+        assert_eq!(theme.styles.selected_fg, Modifier::empty());
+
+        assert_eq!(theme.dir_fg, Color::Rgb(97, 175, 239));
+        assert_eq!(theme.styles.dir_fg, Modifier::BOLD | Modifier::ITALIC);
+
+        // Color-only array keeps default style
+        assert_eq!(theme.symlink_fg, Color::Rgb(0x56, 0xb6, 0xc2));
+        assert_eq!(theme.styles.symlink_fg, Modifier::empty());
+
+        // Style-only array inherits eza-dark color
+        assert_eq!(theme.broken_symlink_fg, base.broken_symlink_fg);
+        assert_eq!(theme.styles.broken_symlink_fg, Modifier::CROSSED_OUT);
+
+        // Plain color on exec_fg preserves default bold
+        assert_eq!(theme.exec_fg, Color::Rgb(0x98, 0xc3, 0x79));
+        assert_eq!(theme.styles.exec_fg, Modifier::BOLD);
+
+        assert_eq!(theme.hidden_fg, base.hidden_fg);
+        assert_eq!(theme.styles.hidden_fg, Modifier::empty());
+
+        assert_eq!(
+            theme.styles.file_fg,
+            Modifier::ITALIC | Modifier::UNDERLINED
+        );
+        assert_eq!(
+            theme.styles.code_fg,
+            Modifier::BOLD | Modifier::ITALIC | Modifier::UNDERLINED | Modifier::CROSSED_OUT
+        );
+
+        // regular + bold ignores bold (both orders) while keeping other styles
+        assert_eq!(theme.styles.config_fg, Modifier::empty());
+        assert_eq!(theme.styles.doc_fg, Modifier::UNDERLINED);
+        assert_eq!(theme.styles.archive_fg, Modifier::ITALIC);
+        assert_eq!(theme.media_fg, Color::Rgb(198, 120, 221));
+        assert_eq!(theme.styles.media_fg, Modifier::CROSSED_OUT | Modifier::BOLD);
+
+        // Color-only directory override keeps default bold, while explicit regular clears it
+        let color_only_dir = Theme::from_toml_str("dir_fg = \"#89b4fa\"\n").unwrap();
+        assert_eq!(color_only_dir.styles.dir_fg, Modifier::BOLD);
+        let regular_dir = Theme::from_toml_str("dir_fg = [\"#89b4fa\", \"regular\"]\n").unwrap();
+        assert_eq!(regular_dir.styles.dir_fg, Modifier::empty());
+    }
+
+    #[test]
+    fn rejects_invalid_style_arrays_aliases_and_non_targeted_keys() {
+        let invalid_cases = [
+            "doc_fg = []",
+            "doc_fg = [\"#61afef\", \"underline\"]",
+            "doc_fg = [\"#61afef\", \"strikethrough\"]",
+            "doc_fg = [\"#61afef\", \"normal\"]",
+            "doc_fg = [\"#61afef\", \"blink\"]",
+            "doc_fg = [\"bold\", \"#ffffff\"]",
+            "doc_fg = [\"#ffffff\", [1, 2, 3]]",
+            "fg = [\"#ffffff\", \"bold\"]",
+            "owner_self = [\"#ffffff\", \"bold\"]",
+        ];
+
+        for case in invalid_cases {
+            assert!(
+                Theme::from_toml_str(case).is_err(),
+                "expected '{case}' to be rejected"
+            );
+        }
     }
 }

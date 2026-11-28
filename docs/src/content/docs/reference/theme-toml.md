@@ -12,6 +12,29 @@ Store custom palettes as `$HOME/.config/lsi/themes/<name>.toml` (for example `$H
 - **`rgb()` string**: `"rgb(16, 20, 26)"`
 - **Named colors**: `"black"`, `"red"`, `"green"`, `"yellow"`, `"blue"`, `"magenta"`, `"purple"`, `"cyan"`, `"gray"`, `"grey"`, `"darkgray"`, `"darkgrey"`, `"lightred"`, `"lightgreen"`, `"lightyellow"`, `"lightblue"`, `"lightmagenta"`, `"lightpurple"`, `"lightcyan"`, `"white"`, `"reset"`, `"default"`
 
+## Entry Text Styles
+
+The 12 entry and selection foreground keys (`selected_fg`, `dir_fg`, `symlink_fg`, `broken_symlink_fg`, `exec_fg`, `hidden_fg`, `file_fg`, `code_fg`, `config_fg`, `doc_fg`, `archive_fg`, `media_fg`) also accept a TOML array combining an optional leading color with one or more text style keywords:
+
+- **Weights**: `"regular"`, `"bold"`, `"italic"`
+- **Decorations**: `"underlined"`, `"barred"`
+
+```toml
+# Color string + text styles
+doc_fg = ["#61afef", "underlined"]
+broken_symlink_fg = ["#f38ba8", "bold", "barred"]
+
+# RGB array + text styles
+dir_fg = [[97, 175, 239], "bold", "italic"]
+
+# Style-only array (inherits eza-dark's color for that key)
+archive_fg = ["barred"]
+```
+
+- **Defaults & backward compatibility**: `selected_fg`, `dir_fg`, and `exec_fg` default to `bold`; the remaining 9 keys default to `regular`. Specifying only a color (e.g. `dir_fg = "#89b4fa"` or `dir_fg = ["#89b4fa"]`) preserves that key's default style, while specifying any style keyword (including `"regular"`) replaces it.
+- **Mixing & conflicts**: Weights and decorations can be mixed freely (for example `["#e5c07b", "bold", "italic", "underlined", "barred"]`), except `"regular"` and `"bold"` — if both appear in the same key, `"bold"` is ignored while other modifiers remain active.
+- **Scope**: Entry styles apply to item filenames and symlink targets (`-> target`) in the main table, directory preview pane, and `--list-on-exit` output; Nerd Font icons, metadata columns, and the footer remain unstyled. When a row is highlighted, `selected_fg`'s style overrides the entry's text style.
+
 ## Color Keys
 
 ### UI Chrome
@@ -24,7 +47,7 @@ Store custom palettes as `$HOME/.config/lsi/themes/<name>.toml` (for example `$H
 | `footer_fg` | `"#b4becd"` | Foreground text color of the footer status bar |
 | `border` | `"#3e4a5c"` | Border color for the table, preview separator, and modals |
 | `selected_bg` | `"#2a384e"` | Background highlight color for the currently selected row |
-| `selected_fg` | `"#ffffff"` | Foreground text color for the currently selected row |
+| `selected_fg` | `"#ffffff"` *(bold)* | Foreground text color (and row highlight text style) for the currently selected row |
 | `accent` | `"#61afef"` | Accent color for selection index, modal borders, and search prompt |
 | `muted` | `"#737d91"` | Muted color for column headers, hints, line numbers, and empty states |
 
@@ -32,10 +55,10 @@ Store custom palettes as `$HOME/.config/lsi/themes/<name>.toml` (for example `$H
 
 | Key | Default (`eza-dark`) | Description |
 | --- | --- | --- |
-| `dir_fg` | `"#61afef"` | Directory names and directory icons |
+| `dir_fg` | `"#61afef"` *(bold)* | Directory names (styled) and directory icons |
 | `symlink_fg` | `"#56b6c2"` | Symbolic link names, icons, and valid link targets |
-| `broken_symlink_fg` | `"#e06c75"` | Broken symbolic links and error notices |
-| `exec_fg` | `"#98c379"` | Executable files and executable icons |
+| `broken_symlink_fg` | `"#e06c75"` | Broken symbolic links (name & target) and error notices |
+| `exec_fg` | `"#98c379"` *(bold)* | Executable files (styled) and executable icons |
 | `hidden_fg` | `"#808a9c"` | Hidden files (dotfiles) |
 | `file_fg` | `"#dce0e8"` | Regular files without a specialized extension category |
 

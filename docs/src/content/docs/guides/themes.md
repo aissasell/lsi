@@ -52,12 +52,15 @@ bg = "reset"
 fg = "#cdd6f4"
 border = "#585b70"
 selected_bg = "#45475a"
+selected_fg = ["#ffffff", "regular"]
 accent = "#cba6f7"
-dir_fg = "#89b4fa"
+dir_fg = ["#89b4fa", "bold", "italic"]
+doc_fg = ["#61afef", "underlined"]
+broken_symlink_fg = ["#f38ba8", "barred"]
 exec_fg = "#a6e3a1"
 ```
 
-See [Theme Reference (`themes/*.toml`)](/lsi/reference/theme-toml/) for the complete list of all 32 color keys.
+The 12 entry and selection foreground keys (`selected_fg`, `dir_fg`, `symlink_fg`, `broken_symlink_fg`, `exec_fg`, `hidden_fg`, `file_fg`, `code_fg`, `config_fg`, `doc_fg`, `archive_fg`, `media_fg`) also accept a TOML array with optional text styles (`"regular"`, `"bold"`, `"italic"`, `"underlined"`, `"barred"`). See [Theme Reference (`themes/*.toml`)](/lsi/reference/theme-toml/) for the complete list of all 32 color keys and text style rules.
 
 ## Syntax Highlighting Colorschemes (`syntax_theme`)
 

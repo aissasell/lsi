@@ -24,6 +24,7 @@ pub struct ConfigFile {
     pub show_borders: Option<bool>,
     #[serde(alias = "footer")]
     pub show_footer: Option<bool>,
+    pub list_on_exit: Option<bool>,
     #[serde(alias = "all", alias = "hidden")]
     pub show_hidden: Option<bool>,
     pub long: Option<bool>,
@@ -366,6 +367,7 @@ mod tests {
             r#"
 show_borders = false
 show_footer = false
+list_on_exit = true
 show_hidden = true
 show_permissions = true
 show_ownership = true
@@ -413,6 +415,7 @@ quit_cd = ["q", "Ctrl+w"]
         assert!(loaded.warning.is_none());
         assert_eq!(loaded.config.show_borders, Some(false));
         assert_eq!(loaded.config.show_footer, Some(false));
+        assert_eq!(loaded.config.list_on_exit, Some(true));
         assert_eq!(loaded.config.show_hidden, Some(true));
         assert_eq!(loaded.config.show_permissions, Some(true));
         assert_eq!(loaded.config.show_ownership, Some(true));

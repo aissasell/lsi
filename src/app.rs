@@ -90,6 +90,7 @@ pub struct App {
     pub show_preview: bool,
     pub show_borders: bool,
     pub show_footer: bool,
+    pub list_on_exit: bool,
     pub max_rows: u16,
 
     pub theme_name: ThemeName,
@@ -164,6 +165,10 @@ impl App {
             .show_footer_override()
             .or(cfg.show_footer)
             .unwrap_or(true);
+        let list_on_exit = args
+            .list_on_exit_override()
+            .or(cfg.list_on_exit)
+            .unwrap_or(false);
         let dirs_first = args.dirs_first_override().or(cfg.dirs_first).unwrap_or(true);
         let sort_reverse = args.reverse || cfg.reverse.unwrap_or(false);
         let sort_field = args.sort.or(cfg.sort).unwrap_or(SortField::Name);
@@ -258,6 +263,7 @@ impl App {
             show_preview,
             show_borders,
             show_footer,
+            list_on_exit,
             max_rows,
             theme_name,
             custom_theme,
@@ -1421,6 +1427,29 @@ impl App {
         Ok(())
     }
 
+    /// Cleans transient interactive UI state before clearing the TUI on exit when `list_on_exit` is enabled.
+    pub fn prepare_list_on_exit(&mut self) {
+        self.show_preview = false;
+        self.preview_path = None;
+        self.preview_data = PreviewData::Empty;
+        self.preview_scroll = 0;
+        self.preview_in_flight = false;
+        self.preview_started_at = None;
+        self.pending_graphics_clear = false;
+
+        self.show_borders = false;
+        self.show_footer = false;
+
+        self.input_mode = InputMode::Normal;
+        self.pending_delete.clear();
+        self.status_message = None;
+        self.selected_paths.clear();
+        self.clipboard = None;
+
+        self.table_state.select(None);
+        *self.table_state.offset_mut() = 0;
+    }
+
     /// Lazily probes terminal image protocol capabilities once on a live TTY when preview opens.
     pub fn ensure_image_picker_ready(&mut self) {
         if !self.show_preview
@@ -1912,6 +1941,7 @@ mod tests {
             r#"
 show_borders = false
 show_footer = false
+list_on_exit = true
 show_hidden = true
 show_permissions = true
 show_size = false
@@ -1943,6 +1973,7 @@ theme = "catppuccin-mocha-mauve"
         let mut app = App::new_with_config(args, loaded.clone()).unwrap();
         assert!(!app.show_borders);
         assert!(!app.show_footer);
+        assert!(app.list_on_exit);
         assert!(app.show_hidden);
         assert!(app.show_permissions);
         assert!(!app.show_size);
@@ -1966,6 +1997,7 @@ theme = "catppuccin-mocha-mauve"
             "lsi",
             "--borders",
             "--footer",
+            "--no-list-on-exit",
             "--size",
             "--theme",
             "nord",
@@ -1977,6 +2009,7 @@ theme = "catppuccin-mocha-mauve"
         let app_cli = App::new_with_config(cli_override, loaded.clone()).unwrap();
         assert!(app_cli.show_borders);
         assert!(app_cli.show_footer);
+        assert!(!app_cli.list_on_exit);
         assert!(app_cli.show_size);
         assert_eq!(app_cli.theme_name, ThemeName::Nord);
         assert_eq!(app_cli.max_rows, 30);
@@ -2497,6 +2530,63 @@ rename_clear = "Ctrl+k"
             app.wait_for_preview_for_test(Duration::from_secs(2));
             assert!(matches!(app.preview_data, PreviewData::Image { .. }));
         }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn list_on_exit_precedence_and_prepare_list_on_exit_clears_state() {
+        let root = make_test_tree();
+
+        // Default list_on_exit is false
+        let default_app = App::new_with_config(
+            Args::try_parse_from(["lsi", root.to_str().unwrap()]).unwrap(),
+            LoadedConfig::default(),
+        )
+        .unwrap();
+        assert!(!default_app.list_on_exit);
+
+        // --list-on-exit overrides default to true, with borders/footer/preview enabled
+        let args = Args::try_parse_from([
+            "lsi",
+            "--preview",
+            "--list-on-exit",
+            "-n",
+            "8",
+            root.to_str().unwrap(),
+        ])
+        .unwrap();
+        let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
+        assert!(app.list_on_exit);
+        assert!(app.show_preview);
+        assert!(app.show_borders);
+        assert!(app.show_footer);
+        app.wait_for_preview_for_test(Duration::from_secs(2));
+
+        // Populate interactive markers, modal, status, and scroll offset
+        app.handle_key(KeyEvent::from(KeyCode::Char('y')));
+        app.handle_key(KeyEvent::from(KeyCode::Char(' ')));
+        app.pending_delete.push(root.join("main.rs"));
+        app.status_message = Some("Temp status".to_string());
+        app.input_mode = InputMode::Help;
+        *app.table_state.offset_mut() = 3;
+
+        app.prepare_list_on_exit();
+
+        assert!(!app.show_preview);
+        assert!(app.preview_path.is_none());
+        assert!(matches!(app.preview_data, PreviewData::Empty));
+        assert_eq!(app.preview_scroll, 0);
+        assert!(!app.preview_in_flight);
+        assert!(!app.show_borders);
+        assert!(!app.show_footer);
+        assert_eq!(app.input_mode, InputMode::Normal);
+        assert!(app.pending_delete.is_empty());
+        assert!(app.status_message.is_none());
+        assert!(app.selected_paths.is_empty());
+        assert!(app.clipboard.is_none());
+        assert_eq!(app.table_state.selected(), None);
+        assert_eq!(app.table_state.offset(), 0);
 
         let _ = fs::remove_dir_all(&root);
     }
