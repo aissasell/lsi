@@ -34,6 +34,48 @@ If `config.toml` contains a syntax or type error, `lsi` falls back to defaults.
 | `theme` | | `"eza-dark"` \| `"catppuccin"` \| `"dracula"` \| `"nord"` \| `"gruvbox"` \| `"tokyo-night"` \| `"solarized-light"` \| any `<name>` matching `$HOME/.config/lsi/themes/<name>.toml` | `"eza-dark"` | Initial color theme (falls back to `"eza-dark"` if missing; built-in names ignore files in `themes/`) |
 | `max_rows` | `height` | integer (`>= 3`) | `20` | Maximum inline terminal rows used by the UI |
 
+## Custom Openers (`[opener]` and `[open]`)
+
+`lsi` supports Yazi-style custom file openers directly inside `config.toml` under `[opener]` and `[open]` tables (note that TOML tables must appear **after** all top-level options above).
+
+### `[opener.<group>]`
+
+Define named opener groups as arrays of tables (`[[opener.<group>]]` or `group = [ { ... } ]`):
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `run` | string | *(required)* | Command template to execute (`%s`, `%s1`, `%d`, `%d1`, `"$@"`, `"$1"`, or Windows `%*`/`%1`; if omitted, `"$@"` / `%*` is appended) |
+| `block` | `true` \| `false` | `false` | Suspend `lsi`'s inline UI while the command runs (required for terminal programs like `nvim` or `less`) |
+| `orphan` | `true` \| `false` | `false` | Detach the spawned process into its own session (`setsid` on Unix) so GUI apps keep running after `lsi` exits |
+| `desc` | string | `run` value | Human-readable label displayed in the `O` / `Shift+Enter` **Open with…** modal |
+| `for` | `"unix"` \| `"linux"` \| `"macos"` \| `"windows"` \| `"android"` | all platforms | Restrict this opener entry to a specific OS |
+
+Two built-in opener groups exist automatically unless overridden in `[opener]`:
+- `edit` — opens files in `$VISUAL` / `$EDITOR` inside the current terminal (`block = true`).
+- `open` — launches the OS default desktop opener (`xdg-open` / `open` / `ShellExecute`), falling back to the preview pane or `$EDITOR` when headless.
+
+### `[open]` Rules
+
+Match files and directories to opener groups using ordered rules:
+
+- `prepend_rules` — evaluated **before** built-in rules (highest priority).
+- `rules` — if specified, **replaces** the built-in default rules.
+- `append_rules` — evaluated **after** `rules` / built-in rules.
+
+Each rule supports:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `url` *(alias `name`)* | glob string | Matches filename (or full path when `/` is present). Trailing `/` matches directories only; without `/`, matches non-directories only. Supports `*`, `?`, `[a-z]`, `{a,b}`, and `\s` prefix for case-sensitive matching |
+| `mime` | glob string | Matches detected MIME type (for example `"video/*"`, `"text/*"`, `"inode/directory"`, `"application/{json,ndjson,xml}"`) |
+| `use` | string \| string[] | Opener group name (or ordered list) to offer; the first opener is used on `Enter`/`l`/`Right`, and all resolved openers appear in `O`/`Shift+Enter` |
+
+Default built-in `[open]` rules:
+1. `{ mime = "inode/directory", use = ["open", "edit"] }` *(used by `O` / `Shift+Enter`; `Enter` / `l` / `Right` always descends into folders)*
+2. `{ mime = "text/*", use = ["edit", "open"] }`
+3. `{ mime = "application/{json,ndjson,xml}", use = ["edit", "open"] }`
+4. `{ url = "*", use = ["open", "edit"] }`
+
 ## Full Example
 
 ```toml
@@ -60,4 +102,20 @@ reverse = false
 sort = "name"
 # theme = "eza-dark"
 max_rows = 20
+
+[opener]
+play = [
+  { run = 'mpv %s', orphan = true, desc = "Play with mpv", for = "unix" },
+]
+pdf = [
+  { run = 'zathura %s1', orphan = true, desc = "Zathura", for = "linux" },
+  { run = 'open -a Preview %s1', desc = "Preview", for = "macos" },
+]
+
+[open]
+prepend_rules = [
+  { url = "*.pdf", use = ["pdf", "open"] },
+  { mime = "video/*", use = ["play", "open"] },
+  { url = "*.{json,toml,yaml,yml}", use = ["edit", "open"] },
+]
 ```

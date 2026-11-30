@@ -196,7 +196,7 @@ pub enum NormalAction {
     Refresh,
     Open,
     OpenEditor,
-    OpenSystem,
+    OpenWith,
     ToggleSelect,
     Yank,
     Cut,
@@ -247,7 +247,7 @@ pub struct Keybinds {
     // Opening Files & Folders
     pub open: Vec<KeyCombo>,
     pub open_editor: Vec<KeyCombo>,
-    pub open_system: Vec<KeyCombo>,
+    pub open_with: Vec<KeyCombo>,
 
     // File Manipulation & Multi-Selection
     pub toggle_select: Vec<KeyCombo>,
@@ -314,7 +314,7 @@ impl Default for Keybinds {
 
             open: parse_defaults(&["l", "Right", "Enter"]),
             open_editor: parse_defaults(&["e"]),
-            open_system: parse_defaults(&["O"]),
+            open_with: parse_defaults(&["O", "Shift+Enter"]),
 
             toggle_select: parse_defaults(&["Space"]),
             yank: parse_defaults(&["y"]),
@@ -386,7 +386,7 @@ struct KeybindsConfig {
 
     open: Option<KeySpecList>,
     open_editor: Option<KeySpecList>,
-    open_system: Option<KeySpecList>,
+    open_with: Option<KeySpecList>,
 
     toggle_select: Option<KeySpecList>,
     yank: Option<KeySpecList>,
@@ -456,8 +456,8 @@ impl Keybinds {
         let (mut open, o_open) = resolve_field(cfg.open, defaults.open)?;
         let (mut open_editor, o_open_editor) =
             resolve_field(cfg.open_editor, defaults.open_editor)?;
-        let (mut open_system, o_open_system) =
-            resolve_field(cfg.open_system, defaults.open_system)?;
+        let (mut open_with, o_open_with) =
+            resolve_field(cfg.open_with, defaults.open_with)?;
 
         let (mut toggle_select, o_toggle_select) =
             resolve_field(cfg.toggle_select, defaults.toggle_select)?;
@@ -547,7 +547,7 @@ impl Keybinds {
             (&mut refresh, o_refresh),
             (&mut open, o_open),
             (&mut open_editor, o_open_editor),
-            (&mut open_system, o_open_system),
+            (&mut open_with, o_open_with),
             (&mut toggle_select, o_toggle_select),
             (&mut yank, o_yank),
             (&mut cut, o_cut),
@@ -614,7 +614,7 @@ impl Keybinds {
             refresh,
             open,
             open_editor,
-            open_system,
+            open_with,
             toggle_select,
             yank,
             cut,
@@ -716,7 +716,7 @@ impl Keybinds {
             (&self.jump_bottom, NormalAction::JumpBottom),
             (&self.go_parent, NormalAction::GoParent),
             (&self.open, NormalAction::Open),
-            (&self.open_system, NormalAction::OpenSystem),
+            (&self.open_with, NormalAction::OpenWith),
             (&self.open_editor, NormalAction::OpenEditor),
             (&self.history_back, NormalAction::HistoryBack),
             (&self.history_forward, NormalAction::HistoryForward),
@@ -860,6 +860,11 @@ mod tests {
         assert_eq!(shift_del.modifiers, KeyModifiers::SHIFT);
         assert_eq!(shift_del.display_short(), "Shift+Del");
 
+        let shift_ret = KeyCombo::parse("Shift+Return").unwrap();
+        assert_eq!(shift_ret, KeyCombo::parse("Shift+Enter").unwrap());
+        assert_eq!(shift_ret.code, KeyCode::Enter);
+        assert_eq!(shift_ret.modifiers, KeyModifiers::SHIFT);
+
         assert_eq!(
             KeyCombo::parse("Shift+Tab").unwrap(),
             KeyCombo::parse("BackTab").unwrap()
@@ -934,7 +939,7 @@ refresh = ["F5", "Ctrl+r"]
 
 open = ["l", "Right", "Enter"]
 open_editor = "e"
-open_system = "O"
+open_with = ["O", "Shift+Enter"]
 
 toggle_select = "Space"
 yank = "y"

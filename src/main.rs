@@ -5,31 +5,37 @@ mod fs_entry;
 mod fs_ops;
 mod icons;
 mod keybinds;
+mod openers;
 mod preview;
 mod theme;
 mod ui;
 mod video_preview;
 
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
 use crossterm::cursor::Show;
 use crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, MouseEventKind,
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, KeyboardEnhancementFlags,
+    MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
-use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement};
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Position;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use crate::app::{App, AppAction};
 use crate::cli::Args;
+use crate::openers::ResolvedOpener;
 use crate::preview::clear_terminal_graphics;
+
+static KEYBOARD_ENHANCEMENT_ENABLED: AtomicBool = AtomicBool::new(false);
 
 type InlineTerminal = Terminal<CrosstermBackend<io::Stdout>>;
 
@@ -106,7 +112,7 @@ fn run_event_loop(app: &mut App) -> Result<bool> {
                     }
                     return Ok(change_dir);
                 }
-                AppAction::OpenEditor(path) => {
+                AppAction::RunOpener { opener, paths } => {
                     if app.uses_kitty_graphics() {
                         clear_terminal_graphics(&mut io::stdout(), true)?;
                         app.handle_graphics_cleared();
@@ -116,20 +122,33 @@ fn run_event_loop(app: &mut App) -> Result<bool> {
                     terminal.set_cursor_position(origin)?;
                     restore_terminal_modes()?;
 
-                    let editor_result = launch_editor(&path);
+                    let run_result = match opener {
+                        ResolvedOpener::BuiltinEdit => launch_editor(&paths),
+                        ResolvedOpener::Command { ref run, .. } => {
+                            openers::run_blocking_command(run, &paths)
+                        }
+                        ResolvedOpener::BuiltinSystem => Ok(()),
+                    };
 
                     enable_terminal_modes()?;
-                    if let Err(err) = editor_result {
-                        app.status_message = Some(format!("Editor error: {err}"));
+                    let target_label = if paths.len() == 1 {
+                        paths[0]
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| paths[0].display().to_string())
+                    } else {
+                        format!("{} items", paths.len())
+                    };
+                    if let Err(err) = run_result {
+                        app.status_message = Some(format!("Opener error: {err}"));
                     } else if let Err(err) = app.load_directory(None) {
                         app.status_message = Some(format!("Reload error: {err}"));
                     } else {
-                        app.status_message = Some(format!(
-                            "Edited {}",
-                            path.file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| path.display().to_string())
-                        ));
+                        let verb = match opener {
+                            ResolvedOpener::BuiltinEdit => "Edited",
+                            _ => "Opened",
+                        };
+                        app.status_message = Some(format!("{verb} {target_label}"));
                     }
 
                     current_height = app.desired_inline_height();
@@ -160,13 +179,27 @@ fn init_inline_terminal(height: u16) -> io::Result<InlineTerminal> {
 fn enable_terminal_modes() -> io::Result<()> {
     enable_raw_mode()?;
     execute!(io::stdout(), EnableMouseCapture)?;
+    if supports_keyboard_enhancement().unwrap_or(false)
+        && execute!(
+            io::stdout(),
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )
+        .is_ok()
+    {
+        KEYBOARD_ENHANCEMENT_ENABLED.store(true, Ordering::SeqCst);
+    }
     Ok(())
 }
 
 fn restore_terminal_modes() -> io::Result<()> {
+    let enhance_res = if KEYBOARD_ENHANCEMENT_ENABLED.swap(false, Ordering::SeqCst) {
+        execute!(io::stdout(), PopKeyboardEnhancementFlags)
+    } else {
+        Ok(())
+    };
     let mouse_res = execute!(io::stdout(), DisableMouseCapture, Show);
     let raw_res = disable_raw_mode();
-    mouse_res.and(raw_res)
+    enhance_res.and(mouse_res).and(raw_res)
 }
 
 fn clear_inline_exit(terminal: &mut InlineTerminal) -> io::Result<()> {
@@ -195,7 +228,7 @@ fn install_panic_hook() {
     }));
 }
 
-fn launch_editor(path: &Path) -> io::Result<()> {
+fn launch_editor(paths: &[PathBuf]) -> io::Result<()> {
     let configured = std::env::var("VISUAL")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -204,7 +237,7 @@ fn launch_editor(path: &Path) -> io::Result<()> {
     if let Some(editor_cmd) = configured {
         let mut parts = editor_cmd.split_whitespace();
         if let Some(program) = parts.next() {
-            let status = Command::new(program).args(parts).arg(path).status()?;
+            let status = Command::new(program).args(parts).args(paths).status()?;
             if !status.success() {
                 return Err(io::Error::other(format!(
                     "{program} exited with status {status}"
@@ -220,7 +253,7 @@ fn launch_editor(path: &Path) -> io::Result<()> {
     let fallbacks: &[&str] = &["vi", "nano"];
 
     for fallback in fallbacks {
-        match Command::new(fallback).arg(path).status() {
+        match Command::new(fallback).args(paths).status() {
             Ok(status) => {
                 if !status.success() {
                     return Err(io::Error::other(format!(

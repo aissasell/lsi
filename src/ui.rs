@@ -87,6 +87,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     if app.input_mode == InputMode::Help {
         render_help_modal(frame, &theme, &app.keybinds, area);
+    } else if app.input_mode == InputMode::OpenWith {
+        render_open_with_modal(frame, app, &theme, area);
     }
 }
 
@@ -1051,11 +1053,11 @@ fn render_help_modal(frame: &mut Frame, theme: &Theme, kb: &Keybinds, area: Rect
         ),
         (
             Keybinds::format_short(&kb.open),
-            "Open folder or file in $EDITOR",
+            "Open folder or file (default opener)",
         ),
         (
-            Keybinds::format_short(&kb.open_system),
-            "Open file with system opener (xdg-open)",
+            Keybinds::format_short(&kb.open_with),
+            "Open with… (choose opener)",
         ),
         (
             Keybinds::format_short(&kb.open_editor),
@@ -1212,6 +1214,105 @@ fn render_help_modal(frame: &mut Frame, theme: &Theme, kb: &Keybinds, area: Rect
         .wrap(Wrap { trim: false });
 
     frame.render_widget(modal, popup_area);
+}
+
+fn render_open_with_modal(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+    let target_label = if app.open_with_targets.len() == 1 {
+        app.open_with_targets[0]
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| app.open_with_targets[0].display().to_string())
+    } else {
+        format!("{} items", app.open_with_targets.len())
+    };
+
+    let desired_height = u16::try_from(app.open_with_choices.len().saturating_add(4))
+        .unwrap_or(u16::MAX)
+        .clamp(5, 16);
+    let modal_height = desired_height
+        .min(area.height)
+        .max(area.height.min(4));
+    let modal_width = 64_u16
+        .min(area.width.saturating_sub(4))
+        .max(area.width.min(28));
+    let popup_area = centered_rect(modal_width, modal_height, area);
+
+    frame.render_widget(Clear, popup_area);
+
+    let block = Block::default()
+        .title(format!(
+            " Open with… [{target_label}] (Enter/1-9: open, Esc: cancel) "
+        ))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.accent))
+        .style(Style::default().bg(theme.bg).fg(theme.fg));
+
+    let inner = block.inner(popup_area);
+    frame.render_widget(block, popup_area);
+
+    let visible_count = usize::from(inner.height.max(1));
+    let selected = app
+        .open_with_selected
+        .min(app.open_with_choices.len().saturating_sub(1));
+    let offset = if selected >= visible_count {
+        selected + 1 - visible_count
+    } else {
+        0
+    };
+
+    let mut lines = Vec::new();
+    for (idx, opener) in app
+        .open_with_choices
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(visible_count)
+    {
+        let is_selected = idx == selected;
+        let num_label = if idx < 9 {
+            format!("[{}]", idx + 1)
+        } else {
+            "   ".to_string()
+        };
+        let prefix = if is_selected { "❯ " } else { "  " };
+        let desc = opener.desc();
+        let cmd = opener.command_label();
+
+        let base_style = if is_selected {
+            Style::default()
+                .bg(theme.selected_bg)
+                .fg(theme.selected_fg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.fg)
+        };
+        let num_style = if is_selected {
+            base_style
+        } else {
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD)
+        };
+        let cmd_style = if is_selected {
+            Style::default().bg(theme.selected_bg).fg(theme.selected_fg)
+        } else {
+            Style::default().fg(theme.muted)
+        };
+
+        let mut spans = vec![
+            Span::styled(prefix, num_style),
+            Span::styled(format!("{num_label} "), num_style),
+            Span::styled(desc.to_string(), base_style),
+        ];
+        if desc != cmd {
+            spans.push(Span::styled(format!("  — {cmd}"), cmd_style));
+        }
+        lines.push(Line::from(spans));
+    }
+
+    let list = Paragraph::new(lines).style(Style::default().bg(theme.bg).fg(theme.fg));
+    frame.render_widget(list, inner);
 }
 
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
@@ -1773,6 +1874,77 @@ toggle_help = "F1"
         assert!(raw_out.contains("\x1b[4m"), "missing SGR Underlined in {raw_out:?}");
         assert!(raw_out.contains("\x1b[3m"), "missing SGR Italic in {raw_out:?}");
         assert!(raw_out.contains("\x1b[1m"), "missing SGR Bold in {raw_out:?}");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn renders_open_with_modal_for_file_and_directory() {
+        use crate::openers::{OpenConfig, OpenRule, OpenerSpec, Openers, UseList};
+        use std::collections::HashMap;
+
+        let base = std::env::temp_dir().join(format!("lsi_open_with_ui_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("docs")).unwrap();
+        fs::write(base.join("guide.pdf"), "%PDF-1.4\n").unwrap();
+
+        let mut opener_map = HashMap::new();
+        opener_map.insert(
+            "pdf".to_string(),
+            vec![OpenerSpec {
+                run: "zathura %s1".to_string(),
+                block: false,
+                orphan: true,
+                desc: Some("Zathura".to_string()),
+                for_os: None,
+            }],
+        );
+        let open_cfg = OpenConfig {
+            prepend_rules: vec![OpenRule {
+                url: Some("*.pdf".to_string()),
+                mime: None,
+                use_openers: UseList::Multiple(vec!["pdf".to_string(), "open".to_string()]),
+            }],
+            rules: None,
+            append_rules: Vec::new(),
+        };
+        let (openers, warnings) = Openers::from_config(&opener_map, &open_cfg);
+        assert!(warnings.is_empty());
+
+        let loaded = LoadedConfig {
+            openers,
+            ..LoadedConfig::default()
+        };
+        let args = Args::try_parse_from(["lsi", base.to_str().unwrap()]).unwrap();
+        let mut app = App::new_with_config(args, loaded).unwrap();
+
+        // Highlight guide.pdf (index 1 after docs/) and open modal via 'O'
+        app.move_selection(1);
+        assert_eq!(app.selected_entry().unwrap().name, "guide.pdf");
+        app.handle_key(KeyEvent::from(KeyCode::Char('O')));
+        assert_eq!(app.input_mode, InputMode::OpenWith);
+
+        let backend = TestBackend::new(100, app.desired_inline_height().max(8));
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let out = buffer_to_string(&terminal);
+        assert!(out.contains("Open with… [guide.pdf]"));
+        assert!(out.contains("[1] Zathura"));
+        assert!(out.contains("zathura %s1"));
+        assert!(out.contains("[2] Open (system)"));
+
+        // Close via Esc, move to 'docs', open via Shift+Enter
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(app.input_mode, InputMode::Normal);
+        app.select_first();
+        assert_eq!(app.selected_entry().unwrap().name, "docs");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, crossterm::event::KeyModifiers::SHIFT));
+        assert_eq!(app.input_mode, InputMode::OpenWith);
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let dir_out = buffer_to_string(&terminal);
+        assert!(dir_out.contains("Open with… [docs]"));
+        assert!(dir_out.contains("[1] Open (system)"));
+        assert!(dir_out.contains("[2] Edit ($EDITOR)"));
 
         let _ = fs::remove_dir_all(&base);
     }

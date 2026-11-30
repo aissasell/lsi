@@ -41,9 +41,9 @@ Create `$HOME/.config/lsi/keybinds.toml` and override only the actions you want 
 
 | `keybinds.toml` | Key | Action |
 | --- | --- | --- |
-| `open` | `l` / `Right` / `Enter` | Enter directory, open text file in `$VISUAL` / `$EDITOR` inside the current terminal, or open binary/media file with system opener |
-| `open_editor` | `e` | Unconditionally open selected file in `$VISUAL` / `$EDITOR` (fallback `vi` / `nano`) |
-| `open_system` | `O` | Open selected file with system desktop opener (`xdg-open`) |
+| `open` | `l` / `Right` / `Enter` | Enter directory, or open selected file(s) using the first matching `[open]` rule (defaults to `$EDITOR` for text and system opener for binary/media) |
+| `open_editor` | `e` | Unconditionally open selected file(s) in `$EDITOR` / `[opener].edit` (fallback `vi` / `nano`) |
+| `open_with` | `O` / `Shift+Enter` | Open the **Open with…** chooser modal listing all matching openers for the selected file(s) or directory |
 
 ## File Manipulation & Multi-Selection
 
@@ -127,7 +127,7 @@ refresh = ["F5", "Ctrl+r"]
 # Opening Files & Folders
 open = ["l", "Right", "Enter"]
 open_editor = "e"
-open_system = "O"
+open_with = ["O", "Shift+Enter"]
 
 # File Manipulation & Multi-Selection
 toggle_select = "Space"

@@ -1,7 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,6 +14,9 @@ use crate::config::{load_named_theme, load_user_config, LoadedConfig, ThemeLoadO
 use crate::fs_entry::{current_uid, read_directory_with_cache, FileEntry, IdentityCache};
 use crate::fs_ops;
 use crate::keybinds::{Keybinds, NormalAction};
+use crate::openers::{
+    collect_valid_targets, is_likely_text_file, spawn_background_command, Openers, ResolvedOpener,
+};
 #[cfg(feature = "image-preview")]
 use crate::preview::is_image_extension;
 use crate::preview::{
@@ -36,6 +38,7 @@ pub enum InputMode {
     Normal,
     Search,
     Help,
+    OpenWith,
     ConfirmDelete,
     CreateItem,
     RenameItem,
@@ -59,8 +62,13 @@ pub struct Clipboard {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppAction {
     None,
-    Quit { change_dir: bool },
-    OpenEditor(PathBuf),
+    Quit {
+        change_dir: bool,
+    },
+    RunOpener {
+        opener: ResolvedOpener,
+        paths: Vec<PathBuf>,
+    },
 }
 
 /// Entry in the back/forward directory navigation stacks.
@@ -97,6 +105,7 @@ pub struct App {
     pub custom_theme: Option<Theme>,
     pub custom_theme_name: Option<String>,
     pub keybinds: Keybinds,
+    pub openers: Openers,
     pub sort_field: SortField,
     pub sort_reverse: bool,
     pub dirs_first: bool,
@@ -112,6 +121,9 @@ pub struct App {
     pub selected_paths: HashSet<PathBuf>,
     pub clipboard: Option<Clipboard>,
     pub pending_delete: Vec<PathBuf>,
+    pub open_with_targets: Vec<PathBuf>,
+    pub open_with_choices: Vec<ResolvedOpener>,
+    pub open_with_selected: usize,
     trash_dir_override: Option<PathBuf>,
 
     pub current_uid: u32,
@@ -269,6 +281,7 @@ impl App {
             custom_theme,
             custom_theme_name,
             keybinds: loaded.keybinds,
+            openers: loaded.openers,
             sort_field,
             sort_reverse,
             dirs_first,
@@ -282,6 +295,9 @@ impl App {
             selected_paths: HashSet::new(),
             clipboard: None,
             pending_delete: Vec::new(),
+            open_with_targets: Vec::new(),
+            open_with_choices: Vec::new(),
+            open_with_selected: 0,
             trash_dir_override: None,
             current_uid: current_uid(),
             identity_cache: IdentityCache::new(),
@@ -355,10 +371,18 @@ impl App {
             0
         };
         let chrome_rows: u16 = 1_u16 + border_rows + footer_rows;
+        let min_open_with_rows = if self.input_mode == InputMode::OpenWith {
+            u16::try_from(self.open_with_choices.len().saturating_add(4))
+                .unwrap_or(self.max_rows)
+                .min(self.max_rows)
+        } else {
+            0
+        };
         chrome_rows
             .saturating_add(entry_rows)
             .min(self.max_rows)
             .max(chrome_rows.saturating_add(1).min(self.max_rows))
+            .max(min_open_with_rows)
     }
 
     /// Reloads entries from `self.current_dir`, optionally selecting `preferred_name`.
@@ -512,11 +536,74 @@ impl App {
         }
     }
 
-    /// Opens the currently selected folder or file.
-    ///
-    /// Text files open in `$EDITOR` inside the current terminal unless `force_system_open` is true,
-    /// while binary/media files use the system opener (`xdg-open` / `open::that_detached`).
-    pub fn open_selected(&mut self, force_system_open: bool) -> AppAction {
+    /// Opens the currently selected folder or file(s) using the first matching `[open]` rule.
+    pub fn open_selected(&mut self) -> AppAction {
+        if let Some(entry) = self.selected_entry().cloned() {
+            if entry.is_dir
+                && (self.selected_paths.is_empty()
+                    || (!self.selected_paths.contains(&entry.path)
+                        && !self
+                            .selected_paths
+                            .iter()
+                            .any(|p| self.find_entry_by_path(p).is_some_and(|e| !e.is_dir))))
+            {
+                let remembered = self.dir_selection_memory.get(&entry.path).cloned();
+                self.navigate_to(entry.path, remembered, true);
+                return AppAction::None;
+            }
+        }
+
+        if !self.selected_paths.is_empty() {
+            let targets = self.collect_target_paths();
+            let valid = collect_valid_targets(&self.all_entries, &targets);
+            if valid.is_empty() {
+                self.selected_paths.clear();
+                self.status_message = Some("No valid items selected".to_string());
+                return AppAction::None;
+            }
+            if valid.len() == 1 {
+                if let Some(entry) = self.find_entry_by_path(&valid[0]).cloned() {
+                    if entry.is_dir {
+                        self.selected_paths.clear();
+                        let remembered = self.dir_selection_memory.get(&entry.path).cloned();
+                        self.navigate_to(entry.path, remembered, true);
+                        return AppAction::None;
+                    }
+                }
+            }
+            let primary = valid
+                .iter()
+                .filter_map(|p| self.find_entry_by_path(p))
+                .find(|e| !e.is_dir)
+                .cloned()
+                .or_else(|| self.find_entry_by_path(&valid[0]).cloned())
+                .or_else(|| self.selected_entry().cloned());
+            let Some(primary) = primary else {
+                return AppAction::None;
+            };
+            let open_paths: Vec<PathBuf> = if primary.is_dir {
+                valid
+            } else {
+                let non_dirs: Vec<PathBuf> = valid
+                    .iter()
+                    .filter(|p| !self.find_entry_by_path(p).is_some_and(|e| e.is_dir))
+                    .cloned()
+                    .collect();
+                if non_dirs.is_empty() {
+                    valid
+                } else {
+                    non_dirs
+                }
+            };
+            self.selected_paths.clear();
+            let choices = self.openers.resolve_for_entry(&primary);
+            if let Some(first) = choices.into_iter().next() {
+                return self.dispatch_opener(first, open_paths);
+            }
+            self.status_message = Some(format!("No opener configured for {}", primary.name));
+            return AppAction::None;
+        }
+
         let Some(entry) = self.selected_entry().cloned() else {
             return AppAction::None;
         };
@@ -532,77 +619,192 @@ impl App {
             return AppAction::None;
         }
 
-        if !force_system_open && is_likely_text_file(&entry.path) {
-            return AppAction::OpenEditor(entry.path);
+        let choices = self.openers.resolve_for_entry(&entry);
+        if let Some(first) = choices.into_iter().next() {
+            self.dispatch_opener(first, vec![entry.path])
+        } else {
+            self.status_message = Some(format!("No opener configured for {}", entry.name));
+            AppAction::None
+        }
+    }
+
+    /// Opens the interactive "Open with…" chooser modal for the highlighted or multi-selected item(s).
+    pub fn open_with_selected(&mut self) {
+        let targets = if !self.selected_paths.is_empty() {
+            let collected = self.collect_target_paths();
+            let valid = collect_valid_targets(&self.all_entries, &collected);
+            if valid.is_empty() {
+                self.status_message = Some("No valid items selected".to_string());
+                return;
+            }
+            valid
+        } else {
+            let Some(entry) = self.selected_entry() else {
+                return;
+            };
+            if entry.symlink_broken {
+                self.status_message = Some(format!("Broken symlink: {}", entry.name));
+                return;
+            }
+            vec![entry.path.clone()]
+        };
+
+        let primary = self
+            .find_entry_by_path(&targets[0])
+            .cloned()
+            .or_else(|| self.selected_entry().cloned());
+        let Some(primary) = primary else {
+            return;
+        };
+
+        let choices = self.openers.resolve_for_entry(&primary);
+        if choices.is_empty() {
+            self.status_message = Some(format!("No openers configured for {}", primary.name));
+            return;
         }
 
-        let has_gui_display = !cfg!(target_os = "linux")
-            || std::env::var_os("DISPLAY").is_some()
-            || std::env::var_os("WAYLAND_DISPLAY").is_some();
+        self.open_with_targets = targets;
+        self.open_with_choices = choices;
+        self.open_with_selected = 0;
+        self.input_mode = InputMode::OpenWith;
+    }
 
-        if !has_gui_display {
-            if is_likely_text_file(&entry.path) {
-                return AppAction::OpenEditor(entry.path);
+    /// Opens the currently selected file(s) unconditionally in the `edit` opener (or navigates if directory).
+    pub fn open_in_editor(&mut self) -> AppAction {
+        if !self.selected_paths.is_empty() {
+            let collected = self.collect_target_paths();
+            let valid = collect_valid_targets(&self.all_entries, &collected);
+            let files: Vec<PathBuf> = valid
+                .into_iter()
+                .filter(|p| !self.find_entry_by_path(p).is_some_and(|e| e.is_dir))
+                .collect();
+            if files.is_empty() {
+                self.status_message = Some("No files selected to edit".to_string());
+                return AppAction::None;
             }
-            self.show_preview = true;
-            self.update_preview(true);
-            self.status_message = Some(format!(
-                "No GUI display detected; previewing {}",
-                entry.name
-            ));
+            self.selected_paths.clear();
+            let editor = self.openers.resolve_editor();
+            return self.dispatch_opener(editor, files);
+        }
+
+        let Some(entry) = self.selected_entry().cloned() else {
+            return AppAction::None;
+        };
+
+        if entry.is_dir {
+            let remembered = self.dir_selection_memory.get(&entry.path).cloned();
+            self.navigate_to(entry.path, remembered, true);
             return AppAction::None;
         }
 
-        match open::that_detached(&entry.path) {
-            Ok(()) => {
-                self.status_message = Some(format!("Opened {}", entry.name));
-                AppAction::None
-            }
-            Err(err) => {
-                if is_likely_text_file(&entry.path) {
-                    AppAction::OpenEditor(entry.path)
-                } else {
+        if entry.symlink_broken {
+            self.status_message = Some(format!("Broken symlink: {}", entry.name));
+            return AppAction::None;
+        }
+
+        let editor = self.openers.resolve_editor();
+        self.dispatch_opener(editor, vec![entry.path])
+    }
+
+    fn find_entry_by_path(&self, path: &Path) -> Option<&FileEntry> {
+        self.visible_entries
+            .iter()
+            .find(|e| e.path == path)
+            .or_else(|| self.all_entries.iter().find(|e| e.path == path))
+    }
+
+    fn dispatch_opener(&mut self, opener: ResolvedOpener, paths: Vec<PathBuf>) -> AppAction {
+        if paths.is_empty() {
+            return AppAction::None;
+        }
+
+        if opener.is_blocking() {
+            return AppAction::RunOpener { opener, paths };
+        }
+
+        match opener {
+            ResolvedOpener::BuiltinSystem => {
+                let label = format_target_label(&paths);
+                let has_gui_display = !cfg!(target_os = "linux")
+                    || std::env::var_os("DISPLAY").is_some()
+                    || std::env::var_os("WAYLAND_DISPLAY").is_some();
+
+                if !has_gui_display {
+                    if paths.len() == 1 && is_likely_text_file(&paths[0]) {
+                        return AppAction::RunOpener {
+                            opener: ResolvedOpener::BuiltinEdit,
+                            paths,
+                        };
+                    }
                     self.show_preview = true;
                     self.update_preview(true);
                     self.status_message = Some(format!(
-                        "Could not launch opener ({err}); previewing {}",
-                        entry.name
+                        "No GUI display detected; previewing {label}"
                     ));
-                    AppAction::None
+                    return AppAction::None;
                 }
+
+                for path in &paths {
+                    if let Err(err) = open::that_detached(path) {
+                        if paths.len() == 1 && is_likely_text_file(path) {
+                            return AppAction::RunOpener {
+                                opener: ResolvedOpener::BuiltinEdit,
+                                paths,
+                            };
+                        }
+                        self.show_preview = true;
+                        self.update_preview(true);
+                        self.status_message = Some(format!(
+                            "Could not launch opener ({err}); previewing {label}"
+                        ));
+                        return AppAction::None;
+                    }
+                }
+                self.status_message = Some(format!("Opened {label}"));
+                AppAction::None
+            }
+            ResolvedOpener::Command {
+                ref run,
+                orphan,
+                ref desc,
+                block: false,
+            } => {
+                let label = format_target_label(&paths);
+                match spawn_background_command(run, &paths, orphan) {
+                    Ok(()) => {
+                        self.status_message = Some(format!("Opened {label} with {desc}"));
+                    }
+                    Err(err) => {
+                        self.status_message = Some(format!("Opener error ({desc}): {err}"));
+                    }
+                }
+                AppAction::None
+            }
+            ResolvedOpener::BuiltinEdit | ResolvedOpener::Command { block: true, .. } => {
+                AppAction::RunOpener { opener, paths }
             }
         }
     }
 
-    /// Opens the currently selected file unconditionally in `$EDITOR` (or navigates if directory).
-    pub fn open_in_editor(&mut self) -> AppAction {
-        let Some(entry) = self.selected_entry().cloned() else {
-            return AppAction::None;
-        };
-
-        if entry.is_dir {
-            let remembered = self.dir_selection_memory.get(&entry.path).cloned();
-            self.navigate_to(entry.path, remembered, true);
-            return AppAction::None;
-        }
-
-        if entry.symlink_broken {
-            self.status_message = Some(format!("Broken symlink: {}", entry.name));
-            return AppAction::None;
-        }
-
-        AppAction::OpenEditor(entry.path)
-    }
-
-    /// Moves selection by `delta` rows, clamping to valid bounds.
+    /// Moves selection by `delta` rows, wrapping between the first and last visible entries at boundaries.
     pub fn move_selection(&mut self, delta: isize) {
         if self.visible_entries.is_empty() {
             self.table_state.select(None);
             return;
         }
-        let len = self.visible_entries.len();
-        let current = self.table_state.selected().unwrap_or(0) as isize;
-        let next = (current + delta).clamp(0, (len - 1) as isize) as usize;
+        let last = self.visible_entries.len() - 1;
+        let next = match self.table_state.selected() {
+            None => {
+                if delta < 0 {
+                    last
+                } else {
+                    0
+                }
+            }
+            Some(current) if delta > 0 && current >= last => 0,
+            Some(current) if delta < 0 && current == 0 => last,
+            Some(current) => (current as isize + delta).clamp(0, last as isize) as usize,
+        };
         self.table_state.select(Some(next));
         self.remember_current_selection();
         self.update_preview(false);
@@ -636,11 +838,82 @@ impl App {
         match self.input_mode {
             InputMode::Search => self.handle_search_key(key),
             InputMode::Help => self.handle_help_key(key),
+            InputMode::OpenWith => self.handle_open_with_key(key),
             InputMode::ConfirmDelete => self.handle_confirm_delete_key(key),
             InputMode::CreateItem => self.handle_create_item_key(key),
             InputMode::RenameItem => self.handle_rename_item_key(key),
             InputMode::Normal => self.handle_normal_key(key),
         }
+    }
+
+    fn handle_open_with_key(&mut self, key: KeyEvent) -> AppAction {
+        if self.keybinds.matches_force_quit(key) {
+            return AppAction::Quit { change_dir: false };
+        }
+        let len = self.open_with_choices.len();
+        if len == 0 {
+            self.input_mode = InputMode::Normal;
+            self.open_with_targets.clear();
+            return AppAction::None;
+        }
+
+        if Keybinds::matches(&self.keybinds.cancel, key)
+            || matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
+        {
+            self.input_mode = InputMode::Normal;
+            self.open_with_targets.clear();
+            self.open_with_choices.clear();
+            self.open_with_selected = 0;
+            return AppAction::None;
+        }
+
+        if Keybinds::matches(&self.keybinds.move_down, key)
+            || matches!(key.code, KeyCode::Down | KeyCode::Char('j'))
+        {
+            self.open_with_selected = (self.open_with_selected + 1) % len;
+            return AppAction::None;
+        }
+
+        if Keybinds::matches(&self.keybinds.move_up, key)
+            || matches!(key.code, KeyCode::Up | KeyCode::Char('k'))
+        {
+            self.open_with_selected = if self.open_with_selected == 0 {
+                len - 1
+            } else {
+                self.open_with_selected - 1
+            };
+            return AppAction::None;
+        }
+
+        if key.code == KeyCode::Enter {
+            let idx = self.open_with_selected.min(len - 1);
+            let chosen = self.open_with_choices[idx].clone();
+            let targets = std::mem::take(&mut self.open_with_targets);
+            self.open_with_choices.clear();
+            self.open_with_selected = 0;
+            self.input_mode = InputMode::Normal;
+            self.selected_paths.clear();
+            return self.dispatch_opener(chosen, targets);
+        }
+
+        if let KeyCode::Char(c @ '1'..='9') = key.code {
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            {
+                let idx = (c as usize) - ('1' as usize);
+                if let Some(chosen) = self.open_with_choices.get(idx).cloned() {
+                    let targets = std::mem::take(&mut self.open_with_targets);
+                    self.open_with_choices.clear();
+                    self.open_with_selected = 0;
+                    self.input_mode = InputMode::Normal;
+                    self.selected_paths.clear();
+                    return self.dispatch_opener(chosen, targets);
+                }
+            }
+        }
+
+        AppAction::None
     }
 
     fn handle_confirm_delete_key(&mut self, key: KeyEvent) -> AppAction {
@@ -754,8 +1027,11 @@ impl App {
                 self.go_parent();
                 AppAction::None
             }
-            NormalAction::Open => self.open_selected(false),
-            NormalAction::OpenSystem => self.open_selected(true),
+            NormalAction::Open => self.open_selected(),
+            NormalAction::OpenWith => {
+                self.open_with_selected();
+                AppAction::None
+            }
             NormalAction::OpenEditor => self.open_in_editor(),
 
             // Back / forward history
@@ -1004,7 +1280,13 @@ impl App {
         if !self.selected_paths.remove(&path) {
             self.selected_paths.insert(path);
         }
-        self.move_selection(1);
+        if self
+            .table_state
+            .selected()
+            .is_some_and(|idx| idx + 1 < self.visible_entries.len())
+        {
+            self.move_selection(1);
+        }
         let count = self.selected_paths.len();
         self.status_message = Some(if count == 0 {
             "Selection cleared".to_string()
@@ -1442,6 +1724,9 @@ impl App {
 
         self.input_mode = InputMode::Normal;
         self.pending_delete.clear();
+        self.open_with_targets.clear();
+        self.open_with_choices.clear();
+        self.open_with_selected = 0;
         self.status_message = None;
         self.selected_paths.clear();
         self.clipboard = None;
@@ -1634,15 +1919,15 @@ impl App {
     }
 }
 
-fn is_likely_text_file(path: &Path) -> bool {
-    let Ok(mut file) = File::open(path) else {
-        return false;
-    };
-    let mut buf = [0_u8; 1024];
-    let Ok(n) = file.read(&mut buf) else {
-        return false;
-    };
-    !buf[..n].contains(&0)
+fn format_target_label(paths: &[PathBuf]) -> String {
+    if paths.len() == 1 {
+        paths[0]
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| paths[0].display().to_string())
+    } else {
+        format!("{} items", paths.len())
+    }
 }
 
 fn resolve_initial_path(arg_path: Option<&Path>) -> Result<(PathBuf, Option<String>)> {
@@ -1918,11 +2203,17 @@ mod tests {
         assert_eq!(app.selected_entry().unwrap().name, "main.rs");
         assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Enter)),
-            AppAction::OpenEditor(file_path.clone())
+            AppAction::RunOpener {
+                opener: ResolvedOpener::BuiltinEdit,
+                paths: vec![file_path.clone()],
+            }
         );
         assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Char('l'))),
-            AppAction::OpenEditor(file_path)
+            AppAction::RunOpener {
+                opener: ResolvedOpener::BuiltinEdit,
+                paths: vec![file_path],
+            }
         );
 
         let _ = fs::remove_dir_all(&root);
@@ -2588,6 +2879,209 @@ rename_clear = "Ctrl+k"
         assert_eq!(app.table_state.selected(), None);
         assert_eq!(app.table_state.offset(), 0);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn selection_cycles_between_first_and_last_entries() {
+        let root = make_test_tree();
+        let args = Args::try_parse_from(["lsi", root.to_str().unwrap()]).unwrap();
+        let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
+
+        // Visible entries: alpha_dir (0), beta_dir (1), main.rs (2)
+        assert_eq!(app.visible_entries.len(), 3);
+        assert_eq!(app.table_state.selected(), Some(0));
+        assert_eq!(app.selected_entry().unwrap().name, "alpha_dir");
+
+        // Moving up from the first line wraps to the last line ('k' and Up)
+        app.handle_key(KeyEvent::from(KeyCode::Char('k')));
+        assert_eq!(app.table_state.selected(), Some(2));
+        assert_eq!(app.selected_entry().unwrap().name, "main.rs");
+
+        // Moving down from the last line wraps to the first line ('j' and Down)
+        app.handle_key(KeyEvent::from(KeyCode::Char('j')));
+        assert_eq!(app.table_state.selected(), Some(0));
+        assert_eq!(app.selected_entry().unwrap().name, "alpha_dir");
+
+        app.handle_key(KeyEvent::from(KeyCode::Up));
+        assert_eq!(app.table_state.selected(), Some(2));
+        app.handle_key(KeyEvent::from(KeyCode::Down));
+        assert_eq!(app.table_state.selected(), Some(0));
+
+        // Mid-list PageDown clamps to the last line first; pressing again at the boundary wraps
+        app.move_selection(1); // index 1 (beta_dir)
+        assert_eq!(app.table_state.selected(), Some(1));
+        app.handle_key(KeyEvent::from(KeyCode::PageDown));
+        assert_eq!(app.table_state.selected(), Some(2));
+        app.handle_key(KeyEvent::from(KeyCode::PageDown));
+        assert_eq!(app.table_state.selected(), Some(0));
+
+        // Mid-list PageUp clamps to the first line first; pressing again at the boundary wraps
+        app.move_selection(1); // index 1 (beta_dir)
+        assert_eq!(app.table_state.selected(), Some(1));
+        app.handle_key(KeyEvent::from(KeyCode::PageUp));
+        assert_eq!(app.table_state.selected(), Some(0));
+        app.handle_key(KeyEvent::from(KeyCode::PageUp));
+        assert_eq!(app.table_state.selected(), Some(2));
+
+        // Space on the last entry toggles selection without wrapping back to row 0
+        app.handle_key(KeyEvent::from(KeyCode::Char(' ')));
+        assert_eq!(app.selected_paths.len(), 1);
+        assert_eq!(app.table_state.selected(), Some(2));
+
+        // Single-entry directory stays at index 0 cleanly
+        let single_dir = root.join("single_sub");
+        fs::create_dir(&single_dir).unwrap();
+        fs::write(single_dir.join("only.txt"), "1\n").unwrap();
+        let single_args = Args::try_parse_from(["lsi", single_dir.to_str().unwrap()]).unwrap();
+        let mut single_app = App::new_with_config(single_args, LoadedConfig::default()).unwrap();
+        assert_eq!(single_app.visible_entries.len(), 1);
+        single_app.move_selection(-1);
+        assert_eq!(single_app.table_state.selected(), Some(0));
+        single_app.move_selection(1);
+        assert_eq!(single_app.table_state.selected(), Some(0));
+
+        // Empty directory stays None cleanly
+        let empty_dir = root.join("empty_sub");
+        fs::create_dir(&empty_dir).unwrap();
+        let empty_args = Args::try_parse_from(["lsi", empty_dir.to_str().unwrap()]).unwrap();
+        let mut empty_app = App::new_with_config(empty_args, LoadedConfig::default()).unwrap();
+        assert!(empty_app.visible_entries.is_empty());
+        empty_app.move_selection(-1);
+        assert_eq!(empty_app.table_state.selected(), None);
+        empty_app.move_selection(1);
+        assert_eq!(empty_app.table_state.selected(), None);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn custom_openers_dispatch_open_with_modal_and_multiselect() {
+        use crate::config::load_from_dir;
+
+        let root = make_test_tree();
+        fs::write(root.join("manual.pdf"), "%PDF-1.4\n").unwrap();
+        fs::write(root.join("extra.rs"), "fn extra() {}\n").unwrap();
+
+        let cfg_dir = make_test_tree();
+        fs::write(
+            cfg_dir.join("config.toml"),
+            r#"
+[opener]
+pdf_view = [
+  { run = "zathura %s1", orphan = true, desc = "Zathura" },
+  { run = "pdftotext %s1 -", block = true, desc = "PDF Text" },
+]
+term_edit = [
+  { run = "nvim \"$@\"", block = true, desc = "Neovim" },
+]
+
+[open]
+prepend_rules = [
+  { url = "*.pdf", use = ["pdf_view", "open"] },
+  { url = "*/", use = ["term_edit", "open"] },
+]
+"#,
+        )
+        .unwrap();
+
+        let loaded = load_from_dir(&cfg_dir);
+        assert!(loaded.warning.is_none());
+
+        let args = Args::try_parse_from(["lsi", root.to_str().unwrap()]).unwrap();
+        let mut app = App::new_with_config(args, loaded).unwrap();
+
+        // Enter on a directory still navigates into it even when a `*/` rule exists
+        assert_eq!(app.selected_entry().unwrap().name, "alpha_dir");
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            AppAction::None
+        );
+        assert_eq!(
+            app.current_dir,
+            fs::canonicalize(root.join("alpha_dir")).unwrap()
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Char('h')));
+
+        // Shift+Enter on directory opens "Open with..." modal matching the `*/` rule
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+        assert_eq!(app.input_mode, InputMode::OpenWith);
+        assert_eq!(app.open_with_choices.len(), 2);
+        assert_eq!(app.open_with_choices[0].desc(), "Neovim");
+        assert_eq!(app.open_with_choices[1], ResolvedOpener::BuiltinSystem);
+
+        // Esc cancels modal cleanly
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(app.input_mode, InputMode::Normal);
+        assert!(app.open_with_choices.is_empty());
+
+        // Move to manual.pdf and press 'O' -> modal lists Zathura, PDF Text, Open (system)
+        let pdf_idx = app
+            .visible_entries
+            .iter()
+            .position(|e| e.name == "manual.pdf")
+            .unwrap();
+        app.select_first();
+        app.move_selection(pdf_idx as isize);
+        app.handle_key(KeyEvent::from(KeyCode::Char('O')));
+        assert_eq!(app.input_mode, InputMode::OpenWith);
+        assert_eq!(app.open_with_choices.len(), 3);
+        assert_eq!(app.open_with_selected, 0);
+
+        // Wrap up to last item, then down to 2nd item (PDF Text), press Enter -> blocking RunOpener
+        app.handle_key(KeyEvent::from(KeyCode::Char('k')));
+        assert_eq!(app.open_with_selected, 2);
+        app.handle_key(KeyEvent::from(KeyCode::Char('j')));
+        assert_eq!(app.open_with_selected, 0);
+        app.handle_key(KeyEvent::from(KeyCode::Char('j')));
+        assert_eq!(app.open_with_selected, 1);
+
+        let pdf_path = fs::canonicalize(root.join("manual.pdf")).unwrap();
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            AppAction::RunOpener {
+                opener: ResolvedOpener::Command {
+                    run: "pdftotext %s1 -".to_string(),
+                    block: true,
+                    orphan: false,
+                    desc: "PDF Text".to_string(),
+                },
+                paths: vec![pdf_path],
+            }
+        );
+        assert_eq!(app.input_mode, InputMode::Normal);
+
+        // Multi-select extra.rs and main.rs with Space, then press Enter -> BuiltinEdit with both paths
+        let extra_idx = app
+            .visible_entries
+            .iter()
+            .position(|e| e.name == "extra.rs")
+            .unwrap();
+        let main_idx = app
+            .visible_entries
+            .iter()
+            .position(|e| e.name == "main.rs")
+            .unwrap();
+        app.select_first();
+        app.move_selection(extra_idx as isize);
+        app.handle_key(KeyEvent::from(KeyCode::Char(' ')));
+        app.select_first();
+        app.move_selection(main_idx as isize);
+        app.handle_key(KeyEvent::from(KeyCode::Char(' ')));
+        assert_eq!(app.selected_paths.len(), 2);
+
+        let extra_path = fs::canonicalize(root.join("extra.rs")).unwrap();
+        let main_path = fs::canonicalize(root.join("main.rs")).unwrap();
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            AppAction::RunOpener {
+                opener: ResolvedOpener::BuiltinEdit,
+                paths: vec![extra_path, main_path],
+            }
+        );
+        assert!(app.selected_paths.is_empty());
+
+        let _ = fs::remove_dir_all(&cfg_dir);
         let _ = fs::remove_dir_all(&root);
     }
 }

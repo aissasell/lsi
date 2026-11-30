@@ -16,17 +16,18 @@ You can adjust the cap at launch (`lsi -n 12`), in `config.toml` (`max_rows = 12
 
 ## Scrolling & Tree Navigation
 
-- **Vertical scrolling**: Use `j` / `Down`, `k` / `Up`, mouse scroll wheel, `Ctrl+d` / `PgDn`, `Ctrl+u` / `PgUp`, `g` / `Home`, and `G` / `End`.
+- **Vertical scrolling**: Use `j` / `Down`, `k` / `Up`, mouse scroll wheel, `Ctrl+d` / `PgDn`, `Ctrl+u` / `PgUp`, `g` / `Home`, and `G` / `End`. Moving up from the first entry wraps to the last entry, and moving down from the last entry wraps back to the first.
 - **Entering folders**: Press `l`, `Right`, or `Enter` on a directory (or symlink pointing to a directory) to descend into it. `lsi` remembers the last selected entry per visited directory.
 - **Parent folder**: Press `h`, `Left`, or `Backspace` to move up to the parent directory—automatically selecting the folder you exited.
 - **Navigation history**: Move backward and forward through your visited directories with `-` / `[` / `b` (back) and `+` / `=` / `]` / `w` (forward).
 - **Quick jumps & refresh**: Press `~` to jump to `$HOME` (`%USERPROFILE%` on Windows), or `F5` / `Ctrl+r` to reload the current directory.
 
-## Opening Files (`$EDITOR` vs. System Opener)
+## Opening Files & Custom Openers
 
-- **Text files (`Enter` / `l` / `Right`)**: `lsi` checks if the selected file is a text file (no NUL bytes in the first 1024 bytes). If so, it temporarily clears the inline UI, restores normal terminal mode, and launches `$VISUAL` or `$EDITOR` (falling back to `vi` / `nano` on Unix, or `nvim` / `vim` / `notepad` on Windows) directly inside the **current terminal**. When you exit your editor, `lsi` refreshes the directory and resumes inline mode.
-- **Force editor (`e`)**: Opens any selected file unconditionally in `$VISUAL` / `$EDITOR`.
-- **System opener (`O` or binary/media files)**: Launches the desktop opener (`xdg-open` via `open::that_detached`) for binary/media files, or whenever you press `O`. If no GUI display (`DISPLAY` / `WAYLAND_DISPLAY`) is present, `lsi` falls back to opening text files in `$EDITOR` or opening the preview pane for binary files.
+- **Default opener (`Enter` / `l` / `Right`)**: Navigates into directories, or opens the selected file(s) (including multi-selected items marked with `Space`) using the first matching rule in `[open]` from [Configuration (`config.toml`)](/lsi/reference/configuration/#custom-openers-opener-and-open). By default, text/JSON/XML files open in `$VISUAL` / `$EDITOR` inside the current terminal (falling back to `vi` / `nano` on Unix, or `nvim` / `vim` / `notepad` on Windows), while binary/media files use the system desktop opener (`xdg-open` / `open::that_detached`).
+- **Open with… modal (`O` or `Shift+Enter`)**: Opens an interactive chooser modal listing all matching openers for the highlighted or multi-selected file(s) or directory (`j`/`k` or arrows to navigate, `1`–`9` or `Enter` to launch, `Esc`/`q` to cancel). Note: `Shift+Enter` (`Shift+Return`) requires a terminal supporting Kitty keyboard protocol escape disambiguation; `O` works on all terminals.
+- **Force editor (`e`)**: Opens any selected file(s) unconditionally in `$VISUAL` / `$EDITOR` (or your overridden `[opener].edit`).
+- **Headless fallback**: When using the built-in system opener on Linux without `DISPLAY` or `WAYLAND_DISPLAY`, `lsi` falls back to `$EDITOR` for text files or opens the preview pane for binary files.
 
 ## Toggling Metadata Columns & UI Chrome
 

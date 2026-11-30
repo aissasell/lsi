@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 #[cfg(feature = "syntax-highlight")]
@@ -11,6 +12,7 @@ use two_face::theme::EmbeddedThemeName;
 
 use crate::cli::SortField;
 use crate::keybinds::Keybinds;
+use crate::openers::{OpenConfig, OpenerSpec, Openers};
 #[cfg(feature = "syntax-highlight")]
 use crate::preview::{load_custom_syntax_theme, parse_embedded_syntax_theme};
 use crate::preview::{ImageProtocol, SyntaxThemeSelection};
@@ -54,6 +56,8 @@ pub struct ConfigFile {
     pub theme: Option<String>,
     #[serde(alias = "height")]
     pub max_rows: Option<u16>,
+    pub opener: HashMap<String, Vec<OpenerSpec>>,
+    pub open: OpenConfig,
 }
 
 /// Outcome of resolving a requested theme name against built-ins and `$HOME/.config/lsi/themes`.
@@ -92,6 +96,7 @@ pub struct LoadedConfig {
     pub syntax_theme: SyntaxThemeSelection,
     pub themes_dir: Option<PathBuf>,
     pub keybinds: Keybinds,
+    pub openers: Openers,
     pub warning: Option<String>,
 }
 
@@ -314,6 +319,9 @@ pub fn load_from_dir(dir: &Path) -> LoadedConfig {
         Keybinds::default()
     };
 
+    let (openers, opener_warnings) = Openers::from_config(&config.opener, &config.open);
+    warnings.extend(opener_warnings);
+
     let warning = if warnings.is_empty() {
         None
     } else {
@@ -327,6 +335,7 @@ pub fn load_from_dir(dir: &Path) -> LoadedConfig {
         syntax_theme,
         themes_dir: Some(themes_dir),
         keybinds,
+        openers,
         warning,
     }
 }
@@ -614,6 +623,37 @@ quit_cd = ["q", "Ctrl+w"]
             }
             other => panic!("expected path traversal rejection, got {other:?}"),
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loads_opener_and_open_tables_from_config_toml() {
+        let dir = make_temp_config_dir("openers");
+        fs::write(
+            dir.join("config.toml"),
+            r#"
+show_borders = false
+
+[opener]
+pdf = [
+  { run = "zathura %s1", orphan = true, desc = "Zathura" },
+]
+
+[open]
+prepend_rules = [
+  { url = "*.pdf", use = ["pdf", "open"] },
+  { url = "*.bad", use = "nonexistent" },
+]
+"#,
+        )
+        .unwrap();
+
+        let loaded = load_from_dir(&dir);
+        assert_eq!(loaded.config.show_borders, Some(false));
+        assert_eq!(loaded.config.opener["pdf"][0].desc.as_deref(), Some("Zathura"));
+        let warning = loaded.warning.expect("unknown opener group warning");
+        assert!(warning.contains("nonexistent"));
 
         let _ = fs::remove_dir_all(&dir);
     }

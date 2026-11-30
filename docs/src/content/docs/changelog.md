@@ -5,6 +5,18 @@ description: Release history and notable changes for lsi.
 
 All notable changes to `lsi` are documented on this page.
 
+## [Unreleased]
+
+### Added
+
+- **Yazi-style custom openers (`src/openers.rs`, `src/config.rs`, `src/app.rs`, `src/ui.rs`, `src/main.rs`)**: Added `[opener]` and `[open]` configuration in `config.toml` supporting `run` (`%s`, `%s1`, `%d`, `%d1`, `"$@"`, `"$1"`, `%*`, `%1`), `block`, `orphan`, `desc`, `for` (`unix`, `linux`, `macos`, `windows`, `android`), `prepend_rules` / `rules` / `append_rules`, `url` (alias `name`) brace/case-sensitive globs, and pure-Rust MIME matching.
+- **Interactive "Open with…" modal & multi-select opening (`src/app.rs`, `src/ui.rs`, `src/keybinds.rs`, `src/main.rs`)**: Added `InputMode::OpenWith` (`O` and `Shift+Enter` / `Shift+Return` via guarded `DISAMBIGUATE_ESCAPE_CODES` keyboard enhancement) with `j`/`k`/arrow wrapping and `1`–`9` hotkeys, plus multi-selected file opening via `Space` + `Enter` / `O` / `e`.
+
+### Changed
+
+- **Replaced `open_system` with `open_with` (`src/keybinds.rs`, `src/app.rs`)**: Bound `open_with` to `["O", "Shift+Enter"]` so `O` opens the interactive opener chooser modal instead of launching `xdg-open` directly.
+- **Cyclic vertical selection (`src/app.rs`)**: Moving up from the first entry now wraps to the last entry, and moving down from the last entry wraps back to the first (while `Space` multi-selection on the last entry stays on the final row).
+
 ## [1.4.2] — 2026-11-28
 
 ### Added
