@@ -26,10 +26,10 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
   Renders directly beneath your shell prompt, scaling dynamically with directory entries up to <code>--max-rows</code> (<code>-n</code>), with optional <code>--list-on-exit</code> to print the full listing on quit.
  </Card>
  <Card title="eza-Inspired Columns & Nerd Fonts" icon="list-format">
-  Displays per-character colorized permissions, human-readable sizes, owner/group names, modification timestamps, and Nerd Font glyphs for folders and file extensions.
+  Displays per-character colorized permissions, human-readable sizes, owner/group names, human-readable modification timestamps (relative up to 5 days, then <code>eza</code>-style dates), and Nerd Font glyphs for folders and file extensions.
  </Card>
- <Card title="In-Terminal $EDITOR Integration" icon="pencil">
-  Press <code>Enter</code>, <code>l</code>, or <code>e</code> on a text file to edit it right in your current terminal via <code>$VISUAL</code> / <code>$EDITOR</code> (such as Neovim), or use <code>O</code> for the system opener.
+ <Card title="Custom Openers & $EDITOR Integration" icon="pencil">
+  Configure Yazi-style <code>[opener]</code> / <code>[open]</code> rules in <code>config.toml</code>, open files in <code>$VISUAL</code> / <code>$EDITOR</code> with <code>Enter</code>, <code>l</code>, or <code>e</code>, or press <code>O</code> / <code>Shift+Enter</code> for the interactive <strong>Open with…</strong> modal.
  </Card>
  <Card title="Shell Integration (cd on Exit)" icon="rocket">
   Use <code>--cwd-file</code> with a Fish, Bash, or Zsh wrapper: press <code>q</code> to exit and <code>cd</code> into the browsed directory, or <code>Q</code> / <code>Esc</code> to exit without changing directories.

@@ -15,11 +15,11 @@
 ## Highlights
 
 - **Inline viewport**: Renders below your prompt without taking over the alternate screen, dynamically scaling up to `--max-rows` (with optional `--list-on-exit` / `list_on_exit` to clear the UI and print the full directory listing on quit).
-- **`eza`-style metadata & Nerd Font icons**: Colorized permissions, human-readable sizes, ownership, timestamps, and semantic file/folder icons.
-- **Fast navigation & live search**: Step through directories, jump back/forward in history, sort, and filter in real time with `/`.
+- **`eza`-style metadata & Nerd Font icons**: Colorized permissions, human-readable sizes, ownership, human-readable timestamps (relative up to 5 days, then `eza`-style dates), and semantic file/folder icons.
+- **Fast navigation & live search**: Step through directories with cyclic vertical wrapping, jump back/forward in history, sort, and filter in real time with `/`.
 - **File operations**: Multi-select, copy/cut/paste, move to Trash or permanently delete, create, and inline rename.
 - **Side-by-side previews**: Asynchronous syntax highlighting, inline images (Kitty, iTerm2, Sixel, half-blocks), video thumbnails, and directory listings.
-- **Editor & shell integration**: Open files in `$VISUAL`/`$EDITOR` and optionally `cd` on exit via `--cwd-file`.
+- **Custom openers, editor & shell integration**: Configure Yazi-style `[opener]` / `[open]` rules in `config.toml`, choose openers via the interactive **Open with…** modal (`O` / `Shift+Enter`) with multi-select support, open files in `$VISUAL`/`$EDITOR`, and optionally `cd` on exit via `--cwd-file`.
 - **Customizable**: 7 built-in UI themes, 32 built-in syntax highlighting themes, plus optional `config.toml`, `themes/*.toml` (with customizable entry & selection text styles: `regular`, `bold`, `italic`, `underlined`, `barred`), `themes/*.tmTheme`, and `keybinds.toml`.
 
 ## Prerequisites
@@ -83,7 +83,7 @@ Full guides and references are available at **[aissasell.github.io/lsi](https://
 - [Getting Started](https://aissasell.github.io/lsi/guides/getting-started/) — installation, prerequisites, and first launch
 - [Navigation & Usage](https://aissasell.github.io/lsi/guides/usage/) — tree navigation, file manipulation, search, and previews
 - [Shell Integration](https://aissasell.github.io/lsi/guides/shell-integration/) — Fish, Bash, and Zsh wrappers to `cd` on exit
-- [Configuration (`config.toml`)](https://aissasell.github.io/lsi/reference/configuration/) — defaults and preview settings
+- [Configuration (`config.toml`)](https://aissasell.github.io/lsi/reference/configuration/) — defaults, custom openers, and preview settings
 - [Keybindings (`keybinds.toml`)](https://aissasell.github.io/lsi/reference/keybindings/) — default shortcuts and custom remapping
 - [Themes](https://aissasell.github.io/lsi/guides/themes/) & [Theme Reference (`themes/*.toml`)](https://aissasell.github.io/lsi/reference/theme-toml/) — built-in themes and custom palettes
 - [CLI Options](https://aissasell.github.io/lsi/reference/cli/) — complete flag reference
