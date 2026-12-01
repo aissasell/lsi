@@ -38,7 +38,7 @@ All launch flags can also be toggled live while browsing:
 | `.` | Hidden files and folders (dotfiles) |
 | `P` | Unix permissions (`drwxr-xr-x`) |
 | `o` or `u` | Owner and group columns |
-| `t` | Modification date and time (`YYYY-MM-DD HH:MM`) |
+| `t` | Modification date and time (relative up to 5 days, then `eza`-style `1 Dec 10:09` / `1 Dec 2024`) |
 | `S` | File size column |
 | `i` | Nerd Font icons |
 | `L` | All long metadata columns (`P`, `o`, `t`, `S`) at once |

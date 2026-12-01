@@ -1035,7 +1035,10 @@ fn build_video_metadata_fallback(
     ));
 
     if entry.modified.is_some() {
-        rows.push(("Modified".to_string(), format_time(entry.modified)));
+        rows.push((
+            "Modified".to_string(),
+            format_time(entry.modified).trim().to_string(),
+        ));
     }
 
     Some(PreviewData::Metadata {

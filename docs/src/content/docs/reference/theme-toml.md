@@ -92,7 +92,7 @@ archive_fg = ["barred"]
 | `owner_self` | `"#e5c07b"` | Owner username when owned by the current user |
 | `owner_other` | `"#d19a66"` | Owner username when owned by another user |
 | `group_fg` | `"#abb2bf"` | Group name in the ownership column |
-| `date_fg` | `"#56b6c2"` | Modification timestamps (`YYYY-MM-DD HH:MM`) |
+| `date_fg` | `"#56b6c2"` | Modification timestamps |
 
 ## Full Example
 

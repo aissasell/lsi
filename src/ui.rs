@@ -939,7 +939,8 @@ fn render_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, compac
             } else {
                 format!("{num}{unit}")
             };
-            let modified = format_time(entry.modified);
+            let formatted_modified = format_time(entry.modified);
+            let modified = formatted_modified.trim();
             spans.push(Span::styled(
                 format!(
                     "{perm}  {size_str}  {}:{}  {modified}",
@@ -1896,7 +1897,7 @@ toggle_help = "F1"
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         let out = buffer_to_string(&terminal);
-        assert!(out.contains("Open with… [guide.pdf]"));
+        assert!(out.contains("Open with… (Enter/1-9: open, Esc: cancel)"));
         assert!(out.contains("[1] Zathura"));
         assert!(!out.contains("zathura %s1"));
         assert!(!out.contains(" — "));
@@ -1906,7 +1907,7 @@ toggle_help = "F1"
         let lines: Vec<&str> = out.lines().collect();
         let top_y = lines
             .iter()
-            .position(|l| l.contains("Open with… [guide.pdf]"))
+            .position(|l| l.contains("Open with… (Enter/1-9: open, Esc: cancel)"))
             .unwrap();
         assert!(lines[top_y + 1].contains("[1] Zathura"));
         assert!(lines[top_y + 2].contains("[2] Open (system)"));
@@ -1924,7 +1925,7 @@ toggle_help = "F1"
         assert_eq!(app.input_mode, InputMode::OpenWith);
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         let dir_out = buffer_to_string(&terminal);
-        assert!(dir_out.contains("Open with… [docs]"));
+        assert!(dir_out.contains("Open with… (Enter/1-9: open, Esc: cancel)"));
         assert!(dir_out.contains("[1] Open (system)"));
         assert!(dir_out.contains("[2] Edit ($EDITOR)"));
 

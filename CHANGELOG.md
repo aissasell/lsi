@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Human-readable modification timestamps (`src/fs_entry.rs`, `src/ui.rs`, `src/video_preview.rs`)**: Replaced fixed `YYYY-MM-DD HH:MM` timestamps with relative phrasing up to 5 days (`less than min`, `1 min ago` / `N mins ago`, `1 hour ago` / `N hours ago`, `1 day ago HH:MM` / `N days ago HH:MM`) and `eza`-style dates with 3-letter month abbreviations beyond 5 days (`1 Dec 10:09` within 1 year; `1 Dec  2024` for 1 year or older / future timestamps).
 - **Replaced `open_system` with `open_with` (`src/keybinds.rs`, `src/app.rs`)**: Bound `open_with` to `["O", "Shift+Enter"]` so `O` opens the interactive opener chooser modal instead of launching `xdg-open` directly.
 - **Cyclic vertical selection (`src/app.rs`)**: Moving up from the first entry now wraps to the last entry, and moving down from the last entry wraps back to the first (while `Space` multi-selection on the last entry stays on the final row).
 

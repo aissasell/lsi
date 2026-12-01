@@ -407,13 +407,69 @@ pub fn format_size(bytes: u64, is_dir: bool) -> (String, &'static str) {
     (num, UNITS[unit_idx])
 }
 
-/// Formats a modification timestamp as `YYYY-MM-DD HH:MM`.
+/// Formats a modification timestamp using human-readable relative phrasing for
+/// recent times (up to 5 days) and `eza`-style dates beyond 5 days:
+/// - `< 1 min`: `less than min`
+/// - `< 1 hour`: `1 min ago` / `N mins ago`
+/// - `< 1 day`: `1 hour ago` / `N hours ago`
+/// - `1..=5 days`: `1 day ago HH:MM` / `N days ago HH:MM`
+/// - `> 5 days` and `< 365 days`: `%e %b %H:%M` (e.g. ` 1 Dec 10:09`)
+/// - `>= 365 days` or future: `%e %b  %Y` (e.g. ` 1 Dec  2024`)
 pub fn format_time(time: Option<SystemTime>) -> String {
+    format_time_relative_to(time, SystemTime::now())
+}
+
+fn format_time_relative_to(time: Option<SystemTime>, now: SystemTime) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 3_600;
+    const DAY: u64 = 86_400;
+    const YEAR: u64 = 365 * DAY;
+
     let Some(sys_time) = time else {
         return "-".to_string();
     };
     let local: DateTime<Local> = sys_time.into();
-    local.format("%Y-%m-%d %H:%M").to_string()
+
+    let Ok(elapsed) = now.duration_since(sys_time) else {
+        return local.format("%e %b  %Y").to_string();
+    };
+
+    let secs = elapsed.as_secs();
+    if secs < MINUTE {
+        return "less than min".to_string();
+    }
+    if secs < HOUR {
+        let mins = secs / MINUTE;
+        return if mins == 1 {
+            "1 min ago".to_string()
+        } else {
+            format!("{mins} mins ago")
+        };
+    }
+    if secs < DAY {
+        let hours = secs / HOUR;
+        return if hours == 1 {
+            "1 hour ago".to_string()
+        } else {
+            format!("{hours} hours ago")
+        };
+    }
+
+    let days = secs / DAY;
+    if days <= 5 {
+        let hhmm = local.format("%H:%M");
+        return if days == 1 {
+            format!("1 day ago {hhmm}")
+        } else {
+            format!("{days} days ago {hhmm}")
+        };
+    }
+
+    if secs < YEAR {
+        local.format("%e %b %H:%M").to_string()
+    } else {
+        local.format("%e %b  %Y").to_string()
+    }
 }
 
 #[cfg(test)]
@@ -447,11 +503,97 @@ mod tests {
 
     #[test]
     fn formats_time_cleanly() {
-        assert_eq!(format_time(None), "-");
-        let formatted = format_time(Some(UNIX_EPOCH));
-        assert_eq!(formatted.len(), 16);
-        assert!(formatted.contains('-'));
-        assert!(formatted.contains(':'));
+        use std::time::Duration;
+
+        let now = UNIX_EPOCH + Duration::from_secs(1_733_069_340);
+
+        assert_eq!(format_time_relative_to(None, now), "-");
+
+        // < 1 minute
+        assert_eq!(format_time_relative_to(Some(now), now), "less than min");
+        assert_eq!(
+            format_time_relative_to(Some(now - Duration::from_secs(59)), now),
+            "less than min"
+        );
+
+        // < 1 hour (1..=59 mins, no seconds)
+        assert_eq!(
+            format_time_relative_to(Some(now - Duration::from_secs(60)), now),
+            "1 min ago"
+        );
+        assert_eq!(
+            format_time_relative_to(Some(now - Duration::from_secs(119)), now),
+            "1 min ago"
+        );
+        assert_eq!(
+            format_time_relative_to(Some(now - Duration::from_secs(59 * 60 + 59)), now),
+            "59 mins ago"
+        );
+
+        // < 1 day (1..=23 hours, no minutes, no HH:MM)
+        assert_eq!(
+            format_time_relative_to(Some(now - Duration::from_secs(3_600)), now),
+            "1 hour ago"
+        );
+        assert_eq!(
+            format_time_relative_to(Some(now - Duration::from_secs(23 * 3_600 + 59 * 60)), now),
+            "23 hours ago"
+        );
+
+        // 1..=5 days (with local HH:MM)
+        let one_day_ago = now - Duration::from_secs(86_400);
+        let one_day_local: DateTime<Local> = one_day_ago.into();
+        let expected_1d = format!("1 day ago {}", one_day_local.format("%H:%M"));
+        assert_eq!(expected_1d.len(), 15);
+        assert_eq!(format_time_relative_to(Some(one_day_ago), now), expected_1d);
+
+        let five_days_ago = now - Duration::from_secs(5 * 86_400 + 12 * 3_600);
+        let five_days_local: DateTime<Local> = five_days_ago.into();
+        let expected_5d = format!("5 days ago {}", five_days_local.format("%H:%M"));
+        assert_eq!(expected_5d.len(), 16);
+        assert_eq!(
+            format_time_relative_to(Some(five_days_ago), now),
+            expected_5d
+        );
+
+        // > 5 days and < 365 days -> eza-style `%e %b %H:%M`
+        let six_days_ago = now - Duration::from_secs(6 * 86_400);
+        let six_days_local: DateTime<Local> = six_days_ago.into();
+        let expected_6d = six_days_local.format("%e %b %H:%M").to_string();
+        assert_eq!(expected_6d.len(), 12);
+        assert_eq!(
+            format_time_relative_to(Some(six_days_ago), now),
+            expected_6d
+        );
+
+        let almost_year = now - Duration::from_secs(364 * 86_400);
+        let almost_year_local: DateTime<Local> = almost_year.into();
+        let expected_364d = almost_year_local.format("%e %b %H:%M").to_string();
+        assert_eq!(expected_364d.len(), 12);
+        assert_eq!(
+            format_time_relative_to(Some(almost_year), now),
+            expected_364d
+        );
+
+        // >= 365 days -> eza-style `%e %b  %Y`
+        let one_year = now - Duration::from_secs(365 * 86_400);
+        let one_year_local: DateTime<Local> = one_year.into();
+        let expected_365d = one_year_local.format("%e %b  %Y").to_string();
+        assert_eq!(expected_365d.len(), 12);
+        assert_eq!(format_time_relative_to(Some(one_year), now), expected_365d);
+
+        // Future timestamp -> eza-style `%e %b  %Y`
+        let future = now + Duration::from_secs(3_600);
+        let future_local: DateTime<Local> = future.into();
+        let expected_future = future_local.format("%e %b  %Y").to_string();
+        assert_eq!(expected_future.len(), 12);
+        assert_eq!(format_time_relative_to(Some(future), now), expected_future);
+
+        // Public format_time on UNIX_EPOCH matches local `%e %b  %Y`
+        let epoch_local: DateTime<Local> = UNIX_EPOCH.into();
+        let expected_epoch = epoch_local.format("%e %b  %Y").to_string();
+        assert_eq!(expected_epoch.len(), 12);
+        assert_eq!(format_time(Some(UNIX_EPOCH)), expected_epoch);
     }
 
     #[test]
