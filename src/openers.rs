@@ -109,15 +109,6 @@ impl ResolvedOpener {
         }
     }
 
-    /// Command preview shown alongside the description when `desc` differs from `run`.
-    pub fn command_label(&self) -> &str {
-        match self {
-            Self::BuiltinEdit => "$VISUAL / $EDITOR",
-            Self::BuiltinSystem => "xdg-open / system default",
-            Self::Command { run, .. } => run.as_str(),
-        }
-    }
-
     /// Returns `true` when `lsi` must suspend its inline TUI while this opener runs.
     pub const fn is_blocking(&self) -> bool {
         match self {

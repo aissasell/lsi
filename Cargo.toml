@@ -1,6 +1,5 @@
 [package]
-name = "lsi"
-version = "1.4.2"
+version = "1.5.0"
 edition = "2021"
 description = "An interactive eza-like terminal file explorer with Nerd Fonts and themes"
 repository = "https://github.com/aissasell/lsi"
@@ -47,3 +46,4 @@ image = { version = "0.25", optional = true, default-features = false, features 
 [profile.dist]
 inherits = "release"
 lto = "thin"
+name = "lsi"

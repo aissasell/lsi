@@ -372,8 +372,9 @@ impl App {
         };
         let chrome_rows: u16 = 1_u16 + border_rows + footer_rows;
         let min_open_with_rows = if self.input_mode == InputMode::OpenWith {
-            u16::try_from(self.open_with_choices.len().saturating_add(4))
+            u16::try_from(self.open_with_choices.len().max(1).saturating_add(2))
                 .unwrap_or(self.max_rows)
+                .min(16)
                 .min(self.max_rows)
         } else {
             0

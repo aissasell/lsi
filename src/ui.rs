@@ -42,7 +42,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
     } else if matches!(
         app.input_mode,
-        InputMode::Search | InputMode::ConfirmDelete | InputMode::CreateItem | InputMode::RenameItem
+        InputMode::Search
+            | InputMode::ConfirmDelete
+            | InputMode::CreateItem
+            | InputMode::RenameItem
     ) {
         1
     } else {
@@ -323,13 +326,7 @@ const fn ratatui_to_crossterm_color(color: Color) -> CrosstermColor {
     }
 }
 
-fn render_table(
-    frame: &mut Frame,
-    app: &mut App,
-    theme: &Theme,
-    area: Rect,
-    show_borders: bool,
-) {
+fn render_table(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, show_borders: bool) {
     let mut header_cells = Vec::new();
     let mut widths = Vec::new();
 
@@ -617,13 +614,7 @@ fn category_color_and_style(
     }
 }
 
-fn render_preview(
-    frame: &mut Frame,
-    app: &App,
-    theme: &Theme,
-    area: Rect,
-    show_borders: bool,
-) {
+fn render_preview(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, show_borders: bool) {
     let block = if show_borders {
         Block::default()
             .borders(Borders::ALL)
@@ -1177,10 +1168,7 @@ fn render_help_modal(frame: &mut Frame, theme: &Theme, kb: &Keybinds, area: Rect
             Keybinds::format_short(&kb.quit),
             "Quit without changing directory",
         ),
-        (
-            Keybinds::format_short(&kb.toggle_help),
-            "Toggle help modal",
-        ),
+        (Keybinds::format_short(&kb.toggle_help), "Toggle help modal"),
     ];
 
     let lines: Vec<Line> = keybinds
@@ -1217,21 +1205,10 @@ fn render_help_modal(frame: &mut Frame, theme: &Theme, kb: &Keybinds, area: Rect
 }
 
 fn render_open_with_modal(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
-    let target_label = if app.open_with_targets.len() == 1 {
-        app.open_with_targets[0]
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| app.open_with_targets[0].display().to_string())
-    } else {
-        format!("{} items", app.open_with_targets.len())
-    };
-
-    let desired_height = u16::try_from(app.open_with_choices.len().saturating_add(4))
+    let desired_height = u16::try_from(app.open_with_choices.len().max(1).saturating_add(2))
         .unwrap_or(u16::MAX)
-        .clamp(5, 16);
-    let modal_height = desired_height
-        .min(area.height)
-        .max(area.height.min(4));
+        .clamp(3, 16);
+    let modal_height = desired_height.min(area.height).max(area.height.min(3));
     let modal_width = 64_u16
         .min(area.width.saturating_sub(4))
         .max(area.width.min(28));
@@ -1240,9 +1217,7 @@ fn render_open_with_modal(frame: &mut Frame, app: &App, theme: &Theme, area: Rec
     frame.render_widget(Clear, popup_area);
 
     let block = Block::default()
-        .title(format!(
-            " Open with… [{target_label}] (Enter/1-9: open, Esc: cancel) "
-        ))
+        .title(" Open with… (Enter/1-9: open, Esc: cancel) ")
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(theme.accent))
@@ -1277,7 +1252,6 @@ fn render_open_with_modal(frame: &mut Frame, app: &App, theme: &Theme, area: Rec
         };
         let prefix = if is_selected { "❯ " } else { "  " };
         let desc = opener.desc();
-        let cmd = opener.command_label();
 
         let base_style = if is_selected {
             Style::default()
@@ -1294,20 +1268,12 @@ fn render_open_with_modal(frame: &mut Frame, app: &App, theme: &Theme, area: Rec
                 .fg(theme.accent)
                 .add_modifier(Modifier::BOLD)
         };
-        let cmd_style = if is_selected {
-            Style::default().bg(theme.selected_bg).fg(theme.selected_fg)
-        } else {
-            Style::default().fg(theme.muted)
-        };
 
-        let mut spans = vec![
+        let spans = vec![
             Span::styled(prefix, num_style),
             Span::styled(format!("{num_label} "), num_style),
             Span::styled(desc.to_string(), base_style),
         ];
-        if desc != cmd {
-            spans.push(Span::styled(format!("  — {cmd}"), cmd_style));
-        }
         lines.push(Line::from(spans));
     }
 
@@ -1445,13 +1411,9 @@ mod tests {
         fs::create_dir_all(base.join("src")).unwrap();
         fs::write(base.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
 
-        let args = Args::try_parse_from([
-            "lsi",
-            "--no-borders",
-            "--no-footer",
-            base.to_str().unwrap(),
-        ])
-        .unwrap();
+        let args =
+            Args::try_parse_from(["lsi", "--no-borders", "--no-footer", base.to_str().unwrap()])
+                .unwrap();
         let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
         assert!(!app.show_borders);
         assert!(!app.show_footer);
@@ -1674,7 +1636,9 @@ toggle_help = "F1"
 
         let initial_backend = TestBackend::new(100, app.desired_inline_height());
         let mut initial_terminal = Terminal::new(initial_backend).unwrap();
-        initial_terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        initial_terminal
+            .draw(|frame| draw(frame, &mut app))
+            .unwrap();
         app.wait_for_preview_for_test(std::time::Duration::from_secs(2));
 
         // Populate clipboard, multi-select marker, and help modal before clean exit
@@ -1722,12 +1686,8 @@ toggle_help = "F1"
         // Empty directory still renders cleanly
         let empty_dir = base.join("empty_sub");
         fs::create_dir_all(&empty_dir).unwrap();
-        let empty_args = Args::try_parse_from([
-            "lsi",
-            "--list-on-exit",
-            empty_dir.to_str().unwrap(),
-        ])
-        .unwrap();
+        let empty_args =
+            Args::try_parse_from(["lsi", "--list-on-exit", empty_dir.to_str().unwrap()]).unwrap();
         let empty_app = App::new_with_config(empty_args, LoadedConfig::default()).unwrap();
         let mut empty_buf = Vec::new();
         write_listing(&empty_app, &mut empty_buf).unwrap();
@@ -1789,9 +1749,7 @@ toggle_help = "F1"
         let find_row_with = |term: &Terminal<TestBackend>, needle: &str| -> u16 {
             let buf = term.backend().buffer();
             for y in 0..buf.area.height {
-                let row: String = (0..buf.area.width)
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect();
+                let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
                 if row.contains(needle) {
                     return y;
                 }
@@ -1801,9 +1759,7 @@ toggle_help = "F1"
 
         let find_substr_x = |term: &Terminal<TestBackend>, y: u16, needle: &str| -> u16 {
             let buf = term.backend().buffer();
-            let row: String = (0..buf.area.width)
-                .map(|x| buf[(x, y)].symbol())
-                .collect();
+            let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
             let byte_pos = row.find(needle).unwrap();
             row[..byte_pos].chars().count() as u16
         };
@@ -1870,10 +1826,22 @@ toggle_help = "F1"
         let mut raw_buf = Vec::new();
         write_listing(&app, &mut raw_buf).unwrap();
         let raw_out = String::from_utf8(raw_buf).unwrap();
-        assert!(raw_out.contains("\x1b[9m"), "missing SGR CrossedOut in {raw_out:?}");
-        assert!(raw_out.contains("\x1b[4m"), "missing SGR Underlined in {raw_out:?}");
-        assert!(raw_out.contains("\x1b[3m"), "missing SGR Italic in {raw_out:?}");
-        assert!(raw_out.contains("\x1b[1m"), "missing SGR Bold in {raw_out:?}");
+        assert!(
+            raw_out.contains("\x1b[9m"),
+            "missing SGR CrossedOut in {raw_out:?}"
+        );
+        assert!(
+            raw_out.contains("\x1b[4m"),
+            "missing SGR Underlined in {raw_out:?}"
+        );
+        assert!(
+            raw_out.contains("\x1b[3m"),
+            "missing SGR Italic in {raw_out:?}"
+        );
+        assert!(
+            raw_out.contains("\x1b[1m"),
+            "missing SGR Bold in {raw_out:?}"
+        );
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -1930,15 +1898,29 @@ toggle_help = "F1"
         let out = buffer_to_string(&terminal);
         assert!(out.contains("Open with… [guide.pdf]"));
         assert!(out.contains("[1] Zathura"));
-        assert!(out.contains("zathura %s1"));
+        assert!(!out.contains("zathura %s1"));
+        assert!(!out.contains(" — "));
         assert!(out.contains("[2] Open (system)"));
+
+        // Verify modal wraps 2 choices tightly (top border + 2 rows + bottom border = 4 rows)
+        let lines: Vec<&str> = out.lines().collect();
+        let top_y = lines
+            .iter()
+            .position(|l| l.contains("Open with… [guide.pdf]"))
+            .unwrap();
+        assert!(lines[top_y + 1].contains("[1] Zathura"));
+        assert!(lines[top_y + 2].contains("[2] Open (system)"));
+        assert!(lines[top_y + 3].contains('╰'));
 
         // Close via Esc, move to 'docs', open via Shift+Enter
         app.handle_key(KeyEvent::from(KeyCode::Esc));
         assert_eq!(app.input_mode, InputMode::Normal);
         app.select_first();
         assert_eq!(app.selected_entry().unwrap().name, "docs");
-        app.handle_key(KeyEvent::new(KeyCode::Enter, crossterm::event::KeyModifiers::SHIFT));
+        app.handle_key(KeyEvent::new(
+            KeyCode::Enter,
+            crossterm::event::KeyModifiers::SHIFT,
+        ));
         assert_eq!(app.input_mode, InputMode::OpenWith);
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         let dir_out = buffer_to_string(&terminal);
