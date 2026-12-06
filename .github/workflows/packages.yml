@@ -187,8 +187,8 @@ jobs:
 
           gpg --batch --yes --armor --export "$KEY_ID" > pubkey.gpg
           touch .nojekyll
-          if [ ! -f lsi.html ]; then
-            cat > index.html << 'EOF'
+          if [ ! -f public/packages/lsi.html ]; then
+            cat > public/packages/index.html << 'EOF'
           <!DOCTYPE html>
           <html lang="en">
           <head><meta charset="utf-8"><title>aissasell APT Repository</title></head>
