@@ -68,3 +68,12 @@ function l() {
 ```
 
 After reloading your shell config, run `l` (with any `lsi` flags like `l -la` or `l --preview`), navigate into a folder, and press `q` to `cd` there—or press `Q` / `Esc` to exit without moving.
+
+## Terminal Split Panes & Blocking Openers (OSC 7)
+
+When you open a file using a blocking opener (such as built-in `$EDITOR` / `nvim`, or a `[opener.*]` rule with `block = true`), `lsi`:
+
+1. Sets the spawned process's working directory to `lsi`'s current browsed directory.
+2. Emits an invisible **OSC 7** sequence (plus **OSC 9;9** on Windows) to `stdout` when attached to a TTY (using tmux DCS passthrough when `$TMUX` is set).
+
+This ensures terminal split panes or new tabs opened while your editor is running inherit the browsed directory instead of `lsi`'s original launch directory. Non-blocking (`block = false`), `orphan = true`, and system openers do not emit OSC 7, and exiting `lsi` without changing directories (`Q`, `Esc`, `Ctrl+c`, or when `--cwd-file` is omitted) restores the terminal's OSC 7 directory back to the original launch folder.

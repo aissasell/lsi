@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Cell, Clear, Paragraph, Row, 
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, ClipboardMode, InputMode};
+use crate::app::{App, ClipboardMode, EntryMessage, InputMode, MessageKind};
 use crate::fs_entry::{format_permissions, format_size, format_time, FileEntry};
 use crate::icons::{get_icon, IconCategory};
 use crate::keybinds::Keybinds;
@@ -422,9 +422,10 @@ fn render_table(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, sho
         Block::default().style(Style::default().bg(theme.bg).fg(theme.fg))
     };
 
+    let inner = block.inner(area);
     let selected_mods = theme.styles.selected_fg;
     let cleared_mods = ENTRY_TEXT_MODIFIERS.difference(selected_mods);
-    let table = Table::new(rows, widths)
+    let table = Table::new(rows, widths.clone())
         .header(header_row)
         .block(block)
         .column_spacing(1)
@@ -438,6 +439,60 @@ fn render_table(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, sho
         .highlight_symbol("❯ ");
 
     frame.render_stateful_widget(table, area, &mut app.table_state);
+
+    // `row_highlight_style` paints `selected_fg` and highlight modifiers across the entire active row,
+    // so re-apply the semantic message color (and clear highlight modifiers) onto any visible message slice.
+    if let Some(selected_idx) = app.table_state.selected() {
+        let offset = app.table_state.offset();
+        if selected_idx >= offset {
+            let row_y = inner
+                .y
+                .saturating_add(1)
+                .saturating_add((selected_idx - offset) as u16);
+            if row_y < inner.y.saturating_add(inner.height) {
+                if let Some(entry) = app.visible_entries.get(selected_idx) {
+                    if let Some(msg) = app.entry_message(&entry.path) {
+                        let sym_w = "❯ ".width() as u16;
+                        let cols_area = Rect {
+                            x: inner.x.saturating_add(sym_w),
+                            y: row_y,
+                            width: inner.width.saturating_sub(sym_w),
+                            height: 1,
+                        };
+                        let col_rects = Layout::horizontal(&widths).spacing(1).split(cols_area);
+                        if let Some(name_col) = col_rects.last() {
+                            let is_selected = app.selected_paths.contains(&entry.path);
+                            let clip_mode = app
+                                .clipboard
+                                .as_ref()
+                                .filter(|clip| clip.paths.iter().any(|p| p == &entry.path))
+                                .map(|clip| clip.mode);
+                            let prefix_w = name_line_marked(
+                                entry,
+                                app.show_icons,
+                                is_selected,
+                                clip_mode,
+                                None,
+                                theme,
+                            )
+                            .width() as u16;
+                            let msg_x = name_col.x.saturating_add(prefix_w).saturating_add(2);
+                            let msg_end = msg_x
+                                .saturating_add(msg.text.width() as u16)
+                                .min(name_col.x.saturating_add(name_col.width));
+                            let fg = entry_message_color(msg.kind, theme);
+                            let buf = frame.buffer_mut();
+                            for x in msg_x..msg_end {
+                                let cell = &mut buf[(x, row_y)];
+                                cell.set_fg(fg);
+                                cell.modifier.remove(ENTRY_TEXT_MODIFIERS);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn build_entry_row<'a>(entry: &FileEntry, app: &App, theme: &Theme) -> Row<'a> {
@@ -477,15 +532,24 @@ fn build_entry_row<'a>(entry: &FileEntry, app: &App, theme: &Theme) -> Row<'a> {
         .as_ref()
         .filter(|clip| clip.paths.iter().any(|p| p == &entry.path))
         .map(|clip| clip.mode);
+    let entry_message = app.entry_message(&entry.path);
 
     cells.push(Cell::from(name_line_marked(
         entry,
         app.show_icons,
         is_selected,
         clip_mode,
+        entry_message,
         theme,
     )));
     Row::new(cells)
+}
+
+const fn entry_message_color(kind: MessageKind, theme: &Theme) -> Color {
+    match kind {
+        MessageKind::Success => theme.message_success,
+        MessageKind::Alert => theme.message_alert,
+    }
 }
 
 fn permission_line<'a>(entry: &FileEntry, theme: &Theme) -> Line<'a> {
@@ -521,7 +585,7 @@ fn size_line<'a>(entry: &FileEntry, theme: &Theme) -> Line<'a> {
 }
 
 fn name_line<'a>(entry: &FileEntry, show_icons: bool, theme: &Theme) -> Line<'a> {
-    name_line_marked(entry, show_icons, false, None, theme)
+    name_line_marked(entry, show_icons, false, None, None, theme)
 }
 
 fn name_line_marked<'a>(
@@ -529,6 +593,7 @@ fn name_line_marked<'a>(
     show_icons: bool,
     is_selected: bool,
     clip_mode: Option<ClipboardMode>,
+    entry_message: Option<&EntryMessage>,
     theme: &Theme,
 ) -> Line<'a> {
     let icon = get_icon(entry, show_icons);
@@ -584,6 +649,13 @@ fn name_line_marked<'a>(
                 Style::default().fg(target_color).add_modifier(target_mods),
             ));
         }
+    }
+
+    if let Some(msg) = entry_message {
+        spans.push(Span::styled(
+            format!("  {}", msg.text),
+            Style::default().fg(entry_message_color(msg.kind, theme)),
+        ));
     }
 
     Line::from(spans)
@@ -1087,6 +1159,10 @@ fn render_help_modal(frame: &mut Frame, theme: &Theme, kb: &Keybinds, area: Rect
                 Keybinds::format_short(&kb.paste),
             ),
             "Yank (copy) / cut / paste items",
+        ),
+        (
+            Keybinds::format_short(&kb.copy_path),
+            "Copy file path(s) to clipboard",
         ),
         (
             format!(
@@ -1928,6 +2004,150 @@ toggle_help = "F1"
         assert!(dir_out.contains("Open with… (Enter/1-9: open, Esc: cancel)"));
         assert!(dir_out.contains("[1] Open (system)"));
         assert!(dir_out.contains("[2] Edit ($EDITOR)"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn renders_inline_entry_messages_after_name_with_theme_colors_separate_from_markers() {
+        use crate::theme::Theme;
+
+        let base =
+            std::env::temp_dir().join(format!("lsi_entry_msg_ui_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("alpha.txt"), "a\n").unwrap();
+        fs::write(base.join("beta.txt"), "b\n").unwrap();
+
+        let custom_theme = Theme::from_toml_str(
+            r##"
+            message_success = "#22cc66"
+            message_alert = "#ee4455"
+        "##,
+        )
+        .unwrap();
+        let loaded = LoadedConfig {
+            custom_theme: Some(custom_theme),
+            custom_theme_name: Some("msg-theme".to_string()),
+            ..LoadedConfig::default()
+        };
+        let args = Args::try_parse_from([
+            "lsi",
+            "--theme",
+            "msg-theme",
+            "--no-borders",
+            "--no-footer",
+            "--no-icons",
+            base.to_str().unwrap(),
+        ])
+        .unwrap();
+        let mut app = App::new_with_config(args, loaded).unwrap();
+
+        let alpha = fs::canonicalize(base.join("alpha.txt")).unwrap();
+        let beta = fs::canonicalize(base.join("beta.txt")).unwrap();
+
+        // Mark alpha as yanked (+ ) AND copied (✓ path copied), while selected on row 0
+        app.clipboard = Some(crate::app::Clipboard {
+            mode: ClipboardMode::Copy,
+            paths: vec![alpha.clone()],
+        });
+        app.set_entry_message(
+            alpha,
+            MessageKind::Success,
+            "✓ path copied",
+            Some(std::time::Duration::from_secs(5)),
+        );
+        app.set_entry_message(
+            beta,
+            MessageKind::Alert,
+            "✗ copy failed",
+            Some(std::time::Duration::from_secs(5)),
+        );
+
+        let backend = TestBackend::new(100, 8);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buf = terminal.backend().buffer();
+
+        let find_cell_x = |y: u16, needle: &str| -> u16 {
+            let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+            let byte_pos = row.find(needle).unwrap();
+            unicode_width::UnicodeWidthStr::width(&row[..byte_pos]) as u16
+        };
+
+        let active_theme = app.theme();
+        let alpha_y = (0..buf.area.height)
+            .find(|&y| {
+                let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+                row.contains("alpha.txt")
+            })
+            .unwrap();
+        let plus_x = find_cell_x(alpha_y, "+ ");
+        let alpha_x = find_cell_x(alpha_y, "alpha.txt");
+        let ok_msg_x = find_cell_x(alpha_y, "✓ path copied");
+        assert!(plus_x < alpha_x);
+        assert!(alpha_x < ok_msg_x);
+        assert_eq!(buf[(alpha_x, alpha_y)].fg, active_theme.selected_fg);
+        assert_eq!(buf[(ok_msg_x, alpha_y)].fg, Color::Rgb(0x22, 0xcc, 0x66));
+        assert_eq!(buf[(ok_msg_x, alpha_y)].bg, active_theme.selected_bg);
+        assert_eq!(buf[(ok_msg_x, alpha_y)].modifier, Modifier::empty());
+
+        let beta_y = (0..buf.area.height)
+            .find(|&y| {
+                let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+                row.contains("beta.txt")
+            })
+            .unwrap();
+        let beta_x = find_cell_x(beta_y, "beta.txt");
+        let err_msg_x = find_cell_x(beta_y, "✗ copy failed");
+        assert!(beta_x < err_msg_x);
+        assert_eq!(buf[(err_msg_x, beta_y)].fg, Color::Rgb(0xee, 0x44, 0x55));
+
+        // Verify offset calculation remains accurate with borders and all (-l) metadata columns enabled
+        app.show_borders = true;
+        app.show_permissions = true;
+        app.show_ownership = true;
+        app.show_time = true;
+        app.show_size = true;
+        let bordered_backend = TestBackend::new(140, 10);
+        let mut bordered_terminal = Terminal::new(bordered_backend).unwrap();
+        bordered_terminal
+            .draw(|frame| draw(frame, &mut app))
+            .unwrap();
+        let bordered_buf = bordered_terminal.backend().buffer();
+        let bordered_alpha_y = (0..bordered_buf.area.height)
+            .find(|&y| {
+                let row: String = (0..bordered_buf.area.width)
+                    .map(|x| bordered_buf[(x, y)].symbol())
+                    .collect();
+                row.contains("alpha.txt")
+            })
+            .unwrap();
+        let bordered_row: String = (0..bordered_buf.area.width)
+            .map(|x| bordered_buf[(x, bordered_alpha_y)].symbol())
+            .collect();
+        let bordered_ok_byte = bordered_row.find("✓ path copied").unwrap();
+        let bordered_ok_x =
+            unicode_width::UnicodeWidthStr::width(&bordered_row[..bordered_ok_byte]) as u16;
+        assert_eq!(
+            bordered_buf[(bordered_ok_x, bordered_alpha_y)].fg,
+            Color::Rgb(0x22, 0xcc, 0x66)
+        );
+        assert_eq!(
+            bordered_buf[(bordered_ok_x, bordered_alpha_y)].bg,
+            active_theme.selected_bg
+        );
+        assert_eq!(
+            bordered_buf[(bordered_ok_x, bordered_alpha_y)].modifier,
+            Modifier::empty()
+        );
+
+        // --list-on-exit output omits transient inline entry messages
+        let mut raw_buf = Vec::new();
+        write_listing(&app, &mut raw_buf).unwrap();
+        let stripped = strip_ansi(&String::from_utf8(raw_buf).unwrap());
+        assert!(!stripped.contains("✓ path copied"));
+        assert!(!stripped.contains("✗ copy failed"));
 
         let _ = fs::remove_dir_all(&base);
     }

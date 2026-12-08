@@ -199,6 +199,7 @@ pub enum NormalAction {
     OpenWith,
     ToggleSelect,
     Yank,
+    CopyPath,
     Cut,
     Paste,
     Trash,
@@ -252,6 +253,7 @@ pub struct Keybinds {
     // File Manipulation & Multi-Selection
     pub toggle_select: Vec<KeyCombo>,
     pub yank: Vec<KeyCombo>,
+    pub copy_path: Vec<KeyCombo>,
     pub cut: Vec<KeyCombo>,
     pub paste: Vec<KeyCombo>,
     pub trash: Vec<KeyCombo>,
@@ -318,6 +320,7 @@ impl Default for Keybinds {
 
             toggle_select: parse_defaults(&["Space"]),
             yank: parse_defaults(&["y"]),
+            copy_path: parse_defaults(&["Y"]),
             cut: parse_defaults(&["x"]),
             paste: parse_defaults(&["p"]),
             trash: parse_defaults(&["Delete"]),
@@ -390,6 +393,7 @@ struct KeybindsConfig {
 
     toggle_select: Option<KeySpecList>,
     yank: Option<KeySpecList>,
+    copy_path: Option<KeySpecList>,
     cut: Option<KeySpecList>,
     paste: Option<KeySpecList>,
     trash: Option<KeySpecList>,
@@ -462,6 +466,7 @@ impl Keybinds {
         let (mut toggle_select, o_toggle_select) =
             resolve_field(cfg.toggle_select, defaults.toggle_select)?;
         let (mut yank, o_yank) = resolve_field(cfg.yank, defaults.yank)?;
+        let (mut copy_path, o_copy_path) = resolve_field(cfg.copy_path, defaults.copy_path)?;
         let (mut cut, o_cut) = resolve_field(cfg.cut, defaults.cut)?;
         let (mut paste, o_paste) = resolve_field(cfg.paste, defaults.paste)?;
         let (mut trash, o_trash) = resolve_field(cfg.trash, defaults.trash)?;
@@ -550,6 +555,7 @@ impl Keybinds {
             (&mut open_with, o_open_with),
             (&mut toggle_select, o_toggle_select),
             (&mut yank, o_yank),
+            (&mut copy_path, o_copy_path),
             (&mut cut, o_cut),
             (&mut paste, o_paste),
             (&mut trash, o_trash),
@@ -617,6 +623,7 @@ impl Keybinds {
             open_with,
             toggle_select,
             yank,
+            copy_path,
             cut,
             paste,
             trash,
@@ -704,7 +711,7 @@ impl Keybinds {
             .unwrap_or_else(|| "-".to_string())
     }
 
-    fn normal_bindings(&self) -> [(&[KeyCombo], NormalAction); 43] {
+    fn normal_bindings(&self) -> [(&[KeyCombo], NormalAction); 44] {
         [
             (&self.quit_cd, NormalAction::QuitCd),
             (&self.quit, NormalAction::Quit),
@@ -735,6 +742,7 @@ impl Keybinds {
             (&self.toggle_long, NormalAction::ToggleLong),
             (&self.toggle_select, NormalAction::ToggleSelect),
             (&self.yank, NormalAction::Yank),
+            (&self.copy_path, NormalAction::CopyPath),
             (&self.cut, NormalAction::Cut),
             (&self.paste, NormalAction::Paste),
             (&self.trash, NormalAction::Trash),
@@ -943,6 +951,7 @@ open_with = ["O", "Shift+Enter"]
 
 toggle_select = "Space"
 yank = "y"
+copy_path = "Y"
 cut = "x"
 paste = "p"
 trash = "Delete"
@@ -987,5 +996,9 @@ quit = ["Q", "Ctrl+c"]
 
         let parsed = Keybinds::from_toml_str(full_toml).unwrap();
         assert_eq!(parsed, Keybinds::default());
+        assert_eq!(
+            Keybinds::default().resolve_normal(KeyEvent::from(KeyCode::Char('Y'))),
+            Some(NormalAction::CopyPath)
+        );
     }
 }

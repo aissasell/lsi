@@ -135,6 +135,8 @@ impl ThemeName {
                 owner_other: Color::Rgb(209, 154, 102),
                 group_fg: Color::Rgb(171, 178, 191),
                 date_fg: Color::Rgb(86, 182, 194),
+                message_success: Color::Rgb(152, 195, 121),
+                message_alert: Color::Rgb(224, 108, 117),
                 styles: EntryStyles::default_styles(),
             },
             Self::Catppuccin => Theme {
@@ -171,6 +173,8 @@ impl ThemeName {
                 owner_other: Color::Rgb(250, 179, 135),
                 group_fg: Color::Rgb(186, 194, 222),
                 date_fg: Color::Rgb(137, 220, 235),
+                message_success: Color::Rgb(166, 227, 161),
+                message_alert: Color::Rgb(243, 139, 168),
                 styles: EntryStyles::default_styles(),
             },
             Self::Dracula => Theme {
@@ -207,6 +211,8 @@ impl ThemeName {
                 owner_other: Color::Rgb(255, 85, 85),
                 group_fg: Color::Rgb(248, 248, 242),
                 date_fg: Color::Rgb(189, 147, 249),
+                message_success: Color::Rgb(80, 250, 123),
+                message_alert: Color::Rgb(255, 85, 85),
                 styles: EntryStyles::default_styles(),
             },
             Self::Nord => Theme {
@@ -243,6 +249,8 @@ impl ThemeName {
                 owner_other: Color::Rgb(208, 135, 112),
                 group_fg: Color::Rgb(216, 222, 233),
                 date_fg: Color::Rgb(136, 192, 208),
+                message_success: Color::Rgb(163, 190, 140),
+                message_alert: Color::Rgb(191, 97, 106),
                 styles: EntryStyles::default_styles(),
             },
             Self::Gruvbox => Theme {
@@ -279,6 +287,8 @@ impl ThemeName {
                 owner_other: Color::Rgb(254, 128, 25),
                 group_fg: Color::Rgb(213, 196, 161),
                 date_fg: Color::Rgb(142, 192, 124),
+                message_success: Color::Rgb(184, 187, 38),
+                message_alert: Color::Rgb(251, 73, 52),
                 styles: EntryStyles::default_styles(),
             },
             Self::TokyoNight => Theme {
@@ -315,6 +325,8 @@ impl ThemeName {
                 owner_other: Color::Rgb(255, 158, 100),
                 group_fg: Color::Rgb(169, 177, 214),
                 date_fg: Color::Rgb(125, 207, 255),
+                message_success: Color::Rgb(158, 206, 106),
+                message_alert: Color::Rgb(247, 118, 142),
                 styles: EntryStyles::default_styles(),
             },
             Self::SolarizedLight => Theme {
@@ -351,6 +363,8 @@ impl ThemeName {
                 owner_other: Color::Rgb(203, 75, 22),
                 group_fg: Color::Rgb(101, 123, 131),
                 date_fg: Color::Rgb(42, 161, 152),
+                message_success: Color::Rgb(133, 153, 0),
+                message_alert: Color::Rgb(220, 50, 47),
                 styles: EntryStyles::default_styles(),
             },
         }
@@ -438,6 +452,9 @@ pub struct Theme {
     pub group_fg: Color,
 
     pub date_fg: Color,
+
+    pub message_success: Color,
+    pub message_alert: Color,
 
     pub styles: EntryStyles,
 }
@@ -602,6 +619,9 @@ struct ThemeConfig {
     group_fg: Option<ColorSpec>,
 
     date_fg: Option<ColorSpec>,
+
+    message_success: Option<ColorSpec>,
+    message_alert: Option<ColorSpec>,
 }
 
 fn resolve_opt_color(spec: Option<ColorSpec>, default: Color) -> Result<Color> {
@@ -764,6 +784,8 @@ impl Theme {
             owner_other: resolve_opt_color(cfg.owner_other, base.owner_other)?,
             group_fg: resolve_opt_color(cfg.group_fg, base.group_fg)?,
             date_fg: resolve_opt_color(cfg.date_fg, base.date_fg)?,
+            message_success: resolve_opt_color(cfg.message_success, base.message_success)?,
+            message_alert: resolve_opt_color(cfg.message_alert, base.message_alert)?,
             styles: EntryStyles {
                 selected_fg: selected_fg_style,
                 dir_fg: dir_fg_style,
@@ -926,6 +948,7 @@ mod tests {
             "doc_fg = [\"#ffffff\", [1, 2, 3]]",
             "fg = [\"#ffffff\", \"bold\"]",
             "owner_self = [\"#ffffff\", \"bold\"]",
+            "message_success = [\"#00ff00\", \"bold\"]",
         ];
 
         for case in invalid_cases {
@@ -934,5 +957,37 @@ mod tests {
                 "expected '{case}' to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn parses_message_colors_and_inherits_defaults() {
+        let base = ThemeName::EzaDark.palette();
+
+        // Inherited defaults when omitted
+        let inherited = Theme::from_toml_str("fg = \"#ffffff\"\n").unwrap();
+        assert_eq!(inherited.message_success, base.message_success);
+        assert_eq!(inherited.message_alert, base.message_alert);
+
+        // Hex + RGB array overrides
+        let custom_hex_rgb = Theme::from_toml_str(
+            r##"
+            message_success = "#00ff88"
+            message_alert = [255, 64, 64]
+        "##,
+        )
+        .unwrap();
+        assert_eq!(custom_hex_rgb.message_success, Color::Rgb(0x00, 0xff, 0x88));
+        assert_eq!(custom_hex_rgb.message_alert, Color::Rgb(255, 64, 64));
+
+        // Named terminal colors
+        let named = Theme::from_toml_str(
+            r#"
+            message_success = "green"
+            message_alert = "lightred"
+        "#,
+        )
+        .unwrap();
+        assert_eq!(named.message_success, Color::Green);
+        assert_eq!(named.message_alert, Color::LightRed);
     }
 }

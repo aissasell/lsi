@@ -58,6 +58,40 @@ pub struct Clipboard {
     pub paths: Vec<PathBuf>,
 }
 
+/// Default display lifetime for transient per-entry inline row notifications.
+pub const ENTRY_MESSAGE_TTL: Duration = Duration::from_secs(2);
+
+/// Semantic kind determining color styling for an inline entry notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageKind {
+    Success,
+    Alert,
+}
+
+/// Per-entry inline notification rendered after the item name in the file table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryMessage {
+    pub kind: MessageKind,
+    pub text: String,
+    pub expires_at: Option<Instant>,
+}
+
+impl EntryMessage {
+    /// Creates a new inline notification with an optional time-to-live.
+    pub fn new(kind: MessageKind, text: impl Into<String>, ttl: Option<Duration>) -> Self {
+        Self {
+            kind,
+            text: text.into(),
+            expires_at: ttl.map(|d| Instant::now() + d),
+        }
+    }
+
+    /// Returns `true` when this message has passed its expiration timestamp.
+    pub fn is_expired_at(&self, now: Instant) -> bool {
+        self.expires_at.is_some_and(|exp| now >= exp)
+    }
+}
+
 /// Action requested by `App` that the outer terminal loop should execute.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppAction {
@@ -120,6 +154,7 @@ pub struct App {
 
     pub selected_paths: HashSet<PathBuf>,
     pub clipboard: Option<Clipboard>,
+    pub entry_messages: HashMap<PathBuf, EntryMessage>,
     pub pending_delete: Vec<PathBuf>,
     pub open_with_targets: Vec<PathBuf>,
     pub open_with_choices: Vec<ResolvedOpener>,
@@ -294,6 +329,7 @@ impl App {
             status_message,
             selected_paths: HashSet::new(),
             clipboard: None,
+            entry_messages: HashMap::new(),
             pending_delete: Vec::new(),
             open_with_targets: Vec::new(),
             open_with_choices: Vec::new(),
@@ -389,6 +425,7 @@ impl App {
     /// Reloads entries from `self.current_dir`, optionally selecting `preferred_name`.
     pub fn load_directory(&mut self, preferred_name: Option<&str>) -> Result<()> {
         let entries = read_directory_with_cache(&self.current_dir, &mut self.identity_cache)?;
+        self.clear_entry_messages();
         self.all_entries = entries;
         self.refresh_visible_entries(preferred_name);
         self.update_preview(true);
@@ -1141,6 +1178,10 @@ impl App {
                 self.yank_or_cut(ClipboardMode::Copy);
                 AppAction::None
             }
+            NormalAction::CopyPath => {
+                self.copy_path_to_clipboard();
+                AppAction::None
+            }
             NormalAction::Cut => {
                 self.yank_or_cut(ClipboardMode::Cut);
                 AppAction::None
@@ -1271,6 +1312,124 @@ impl App {
         self.selected_entry()
             .map(|e| vec![e.path.clone()])
             .unwrap_or_default()
+    }
+
+    /// Returns paths to copy to the system clipboard (targeted entries, or `current_dir` if empty).
+    pub fn collect_copy_paths(&self) -> Vec<PathBuf> {
+        let targets = self.collect_target_paths();
+        if targets.is_empty() {
+            vec![self.current_dir.clone()]
+        } else {
+            targets
+        }
+    }
+
+    /// Attaches an inline row notification to `path`, replacing any prior message on that entry.
+    pub fn set_entry_message(
+        &mut self,
+        path: PathBuf,
+        kind: MessageKind,
+        text: impl Into<String>,
+        ttl: Option<Duration>,
+    ) {
+        self.entry_messages
+            .insert(path, EntryMessage::new(kind, text, ttl));
+    }
+
+    /// Attaches an identical inline row notification to each path in `paths`.
+    pub fn set_entry_messages(
+        &mut self,
+        paths: &[PathBuf],
+        kind: MessageKind,
+        text: impl Into<String>,
+        ttl: Option<Duration>,
+    ) {
+        let text = text.into();
+        for path in paths {
+            self.set_entry_message(path.clone(), kind, text.as_str(), ttl);
+        }
+    }
+
+    /// Returns the active (unexpired) inline notification for `path`, if any.
+    pub fn entry_message(&self, path: &Path) -> Option<&EntryMessage> {
+        let now = Instant::now();
+        self.entry_messages
+            .get(path)
+            .filter(|msg| !msg.is_expired_at(now))
+    }
+
+    /// Clears all inline entry notifications.
+    pub fn clear_entry_messages(&mut self) {
+        self.entry_messages.clear();
+    }
+
+    /// Removes expired inline notifications and returns `true` if any were pruned.
+    pub fn prune_expired_entry_messages(&mut self) -> bool {
+        if self.entry_messages.is_empty() {
+            return false;
+        }
+        let now = Instant::now();
+        let before = self.entry_messages.len();
+        self.entry_messages.retain(|_, msg| !msg.is_expired_at(now));
+        self.entry_messages.len() != before
+    }
+
+    /// Returns the shortest remaining duration until any active inline notification expires.
+    pub fn next_entry_message_expiry(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.entry_messages
+            .values()
+            .filter_map(|msg| msg.expires_at)
+            .map(|exp| exp.saturating_duration_since(now))
+            .min()
+    }
+
+    /// Formats targeted paths and passes the clipboard payload to `copy_fn`, updating `status_message` and row messages.
+    pub fn copy_paths_with<F>(&mut self, copy_fn: F)
+    where
+        F: FnOnce(&str) -> Result<(), String>,
+    {
+        let paths = self.collect_copy_paths();
+        let entry_paths: Vec<PathBuf> = paths
+            .iter()
+            .filter(|p| self.all_entries.iter().any(|e| &e.path == *p))
+            .cloned()
+            .collect();
+        let formatted: Vec<String> = paths
+            .iter()
+            .map(|p| crate::clipboard::format_path_for_clipboard(p))
+            .collect();
+        let payload = formatted.join("\n");
+        self.clear_entry_messages();
+        match copy_fn(&payload) {
+            Ok(()) => {
+                self.selected_paths.clear();
+                self.set_entry_messages(
+                    &entry_paths,
+                    MessageKind::Success,
+                    "✓ path copied",
+                    Some(ENTRY_MESSAGE_TTL),
+                );
+                self.status_message = Some(if paths.len() == 1 {
+                    format!("Copied path: {}", formatted[0])
+                } else {
+                    format!("Copied {} paths", paths.len())
+                });
+            }
+            Err(err) => {
+                self.set_entry_messages(
+                    &entry_paths,
+                    MessageKind::Alert,
+                    "✗ copy failed",
+                    Some(ENTRY_MESSAGE_TTL),
+                );
+                self.status_message = Some(format!("Clipboard error: {err}"));
+            }
+        }
+    }
+
+    fn copy_path_to_clipboard(&mut self) {
+        self.copy_paths_with(crate::clipboard::copy_text);
     }
 
     fn toggle_select_current(&mut self) {
@@ -1673,6 +1832,9 @@ impl App {
         }
         let removed_set: HashSet<&PathBuf> = removed.iter().collect();
         self.selected_paths.retain(|p| !removed_set.contains(p));
+        for path in removed {
+            self.entry_messages.remove(path);
+        }
         if let Some(ref mut clip) = self.clipboard {
             clip.paths.retain(|p| !removed_set.contains(p));
             if clip.paths.is_empty() {
@@ -1731,6 +1893,7 @@ impl App {
         self.status_message = None;
         self.selected_paths.clear();
         self.clipboard = None;
+        self.entry_messages.clear();
 
         self.table_state.select(None);
         *self.table_state.offset_mut() = 0;
@@ -3083,6 +3246,160 @@ prepend_rules = [
         assert!(app.selected_paths.is_empty());
 
         let _ = fs::remove_dir_all(&cfg_dir);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn copy_paths_with_handles_single_multi_empty_dir_and_errors() {
+        let root = make_test_tree();
+        fs::write(root.join("alpha.txt"), "a\n").unwrap();
+        fs::write(root.join("beta.txt"), "b\n").unwrap();
+        let empty_dir = root.join("empty_sub");
+        fs::create_dir_all(&empty_dir).unwrap();
+
+        let mut app = App::new_with_config(
+            Args::try_parse_from(["lsi", root.to_str().unwrap()]).unwrap(),
+            LoadedConfig::default(),
+        )
+        .unwrap();
+
+        // 1. Single selected file copies its full path
+        let alpha_idx = app
+            .visible_entries
+            .iter()
+            .position(|e| e.name == "alpha.txt")
+            .unwrap();
+        app.select_first();
+        app.move_selection(alpha_idx as isize);
+        let mut copied = String::new();
+        app.copy_paths_with(|text| {
+            copied = text.to_string();
+            Ok(())
+        });
+        let alpha_canon = fs::canonicalize(root.join("alpha.txt")).unwrap();
+        let alpha_expected = crate::clipboard::format_path_for_clipboard(&alpha_canon);
+        assert_eq!(copied, alpha_expected);
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some(format!("Copied path: {alpha_expected}").as_str())
+        );
+        let alpha_msg = app.entry_message(&alpha_canon).unwrap();
+        assert_eq!(alpha_msg.kind, MessageKind::Success);
+        assert_eq!(alpha_msg.text, "✓ path copied");
+
+        // 2. Multi-selected entries copy newline-separated in display order and clear selection
+        app.select_first();
+        app.move_selection(alpha_idx as isize);
+        app.handle_key(KeyEvent::from(KeyCode::Char(' ')));
+        let beta_idx = app
+            .visible_entries
+            .iter()
+            .position(|e| e.name == "beta.txt")
+            .unwrap();
+        app.select_first();
+        app.move_selection(beta_idx as isize);
+        app.handle_key(KeyEvent::from(KeyCode::Char(' ')));
+        assert_eq!(app.selected_paths.len(), 2);
+
+        let mut multi_copied = String::new();
+        app.copy_paths_with(|text| {
+            multi_copied = text.to_string();
+            Ok(())
+        });
+        let beta_canon = fs::canonicalize(root.join("beta.txt")).unwrap();
+        let beta_expected = crate::clipboard::format_path_for_clipboard(&beta_canon);
+        assert_eq!(multi_copied, format!("{alpha_expected}\n{beta_expected}"));
+        assert!(app.selected_paths.is_empty());
+        assert_eq!(app.status_message.as_deref(), Some("Copied 2 paths"));
+        assert_eq!(app.entry_message(&alpha_canon).unwrap().kind, MessageKind::Success);
+        assert_eq!(app.entry_message(&beta_canon).unwrap().text, "✓ path copied");
+
+        // 3. Clipboard failure sets alert message on target row without crashing
+        app.select_first();
+        app.move_selection(beta_idx as isize);
+        app.copy_paths_with(|_| Err("clipboard missing".to_string()));
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Clipboard error: clipboard missing")
+        );
+        assert!(app.entry_message(&alpha_canon).is_none());
+        let fail_msg = app.entry_message(&beta_canon).unwrap();
+        assert_eq!(fail_msg.kind, MessageKind::Alert);
+        assert_eq!(fail_msg.text, "✗ copy failed");
+
+        // 4. Empty directory falls back to copying current_dir with no row message
+        let empty_canon = fs::canonicalize(&empty_dir).unwrap();
+        let mut empty_app = App::new_with_config(
+            Args::try_parse_from(["lsi", empty_canon.to_str().unwrap()]).unwrap(),
+            LoadedConfig::default(),
+        )
+        .unwrap();
+        let mut dir_copied = String::new();
+        empty_app.copy_paths_with(|text| {
+            dir_copied = text.to_string();
+            Ok(())
+        });
+        let dir_expected = crate::clipboard::format_path_for_clipboard(&empty_canon);
+        assert_eq!(dir_copied, dir_expected);
+        assert!(empty_app.entry_messages.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn entry_messages_prune_expiry_and_clear_on_lifecycle_events() {
+        let root = make_test_tree();
+        fs::write(root.join("one.txt"), "1\n").unwrap();
+        fs::write(root.join("two.txt"), "2\n").unwrap();
+
+        let mut app = App::new_with_config(
+            Args::try_parse_from(["lsi", root.to_str().unwrap()]).unwrap(),
+            LoadedConfig::default(),
+        )
+        .unwrap();
+
+        let one = fs::canonicalize(root.join("one.txt")).unwrap();
+        let two = fs::canonicalize(root.join("two.txt")).unwrap();
+
+        // Already-expired message is hidden by entry_message() and pruned cleanly
+        app.entry_messages.insert(
+            one.clone(),
+            EntryMessage {
+                kind: MessageKind::Success,
+                text: "expired".to_string(),
+                expires_at: Some(Instant::now() - Duration::from_secs(1)),
+            },
+        );
+        app.set_entry_message(
+            two.clone(),
+            MessageKind::Alert,
+            "active",
+            Some(Duration::from_secs(5)),
+        );
+        assert!(app.entry_message(&one).is_none());
+        assert_eq!(app.entry_message(&two).unwrap().text, "active");
+        assert!(app.next_entry_message_expiry().is_some());
+
+        assert!(app.prune_expired_entry_messages());
+        assert!(!app.entry_messages.contains_key(&one));
+        assert!(app.entry_messages.contains_key(&two));
+        assert!(!app.prune_expired_entry_messages());
+
+        // Pruning removed path drops its entry message
+        app.prune_paths_from_state(std::slice::from_ref(&two));
+        assert!(!app.entry_messages.contains_key(&two));
+
+        // Directory reload clears messages
+        app.set_entry_message(one.clone(), MessageKind::Success, "keep", None);
+        app.load_directory(None).unwrap();
+        assert!(app.entry_messages.is_empty());
+        assert!(app.next_entry_message_expiry().is_none());
+
+        // prepare_list_on_exit clears messages
+        app.set_entry_message(one, MessageKind::Success, "transient", None);
+        app.prepare_list_on_exit();
+        assert!(app.entry_messages.is_empty());
+
         let _ = fs::remove_dir_all(&root);
     }
 }

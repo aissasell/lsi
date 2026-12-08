@@ -5,6 +5,14 @@ description: Release history and notable changes for lsi.
 
 All notable changes to `lsi` are documented on this page.
 
+## [Unreleased]
+
+### Added
+
+- **Terminal working-directory sync for blocking openers (`src/term_cwd.rs`, `src/main.rs`, `src/openers.rs`)**: When launching a blocking opener (built-in `$EDITOR` or `[opener.*]` with `block = true`), `lsi` now sets the child process working directory to `current_dir` and emits an invisible TTY-guarded OSC 7 sequence (plus OSC 9;9 on Windows, with tmux DCS passthrough when `$TMUX` is set) to `stdout` so new terminal split panes open in the browsed folder. `orphan` and non-blocking openers do not emit it, and exiting without changing directory (`Q`, `Esc`, `Ctrl+c`, or without `--cwd-file`) restores OSC 7 to the original launch directory.
+- **Copy file path shortcut (`src/clipboard.rs`, `src/keybinds.rs`, `src/app.rs`, `src/ui.rs`)**: Added customizable `copy_path` action (default `Y`) to copy selected item full path(s) (newline-separated when multi-selected, or `current_dir` when empty) to the system clipboard via `wl-copy`/`xclip`/`xsel`/`pbcopy`/`clip`/PowerShell with OSC 52 fallback for SSH and TTY sessions.
+- **Modular inline entry notifications & theme colors (`src/app.rs`, `src/ui.rs`, `src/theme.rs`, `src/main.rs`)**: Added an auto-expiring per-entry inline notification placeholder rendered after item names (separate from multi-select `●` and yank/cut `+`/`✂` markers), wired `copy_path` (`Y`) to display `✓ path copied` or `✗ copy failed`, and added customizable `message_success` and `message_alert` color keys across all 7 built-in palettes and custom `themes/*.toml` files.
+
 ## [1.5.0] — 2026-12-01
 
 ### Added

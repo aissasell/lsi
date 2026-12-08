@@ -51,6 +51,7 @@ Create `$HOME/.config/lsi/keybinds.toml` and override only the actions you want 
 | --- | --- | --- | --- |
 | `toggle_select` | `Space` | Normal | Toggle multi-selection on current item and move down 1 row |
 | `yank` | `y` | Normal | Yank (copy) selected items (or current item) |
+| `copy_path` | `Y` | Normal | Copy full path(s) of selected item(s) to the system clipboard (newline-separated when multi-selected, or current directory if empty) |
 | `cut` | `x` | Normal | Cut selected items (or current item) |
 | `paste` | `p` | Normal | Paste yanked/cut files and directories into current directory |
 | `trash` | `Delete` | Normal | Move selected items (or current item) to the Trash bin |
@@ -132,6 +133,7 @@ open_with = ["O", "Shift+Enter"]
 # File Manipulation & Multi-Selection
 toggle_select = "Space"
 yank = "y"
+copy_path = "Y"
 cut = "x"
 paste = "p"
 trash = "Delete"

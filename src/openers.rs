@@ -954,11 +954,11 @@ fn build_shell_command(script: &str, positional_args: &[PathBuf]) -> Command {
     }
 }
 
-/// Runs a `block = true` opener synchronously while the TUI is suspended.
-pub fn run_blocking_command(run: &str, paths: &[PathBuf]) -> io::Result<()> {
+/// Runs a `block = true` opener synchronously in `cwd` while the TUI is suspended.
+pub fn run_blocking_command(run: &str, paths: &[PathBuf], cwd: &Path) -> io::Result<()> {
     let invocations = expand_command_invocations(run, paths, cfg!(windows));
     for (script, args) in invocations {
-        let status = build_shell_command(&script, &args).status()?;
+        let status = build_shell_command(&script, &args).current_dir(cwd).status()?;
         if !status.success() {
             return Err(io::Error::other(format!(
                 "Command exited with status {status}"
@@ -1257,5 +1257,29 @@ append_rules = [
         let win_cmd = expand_command_invocations("code %*", &win_paths, true);
         assert_eq!(win_cmd.len(), 1);
         assert_eq!(win_cmd[0].0, r#"code "C:\My Docs\a.pdf""#);
+    }
+
+    #[test]
+    fn blocking_command_runs_in_target_cwd() {
+        let root = std::env::temp_dir().join(format!("lsi_opener_cwd_{}", std::process::id()));
+        let sub = root.join("nested");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&sub).unwrap();
+        let target = sub.join("note.txt");
+        std::fs::write(&target, "hi\n").unwrap();
+        let out_file = sub.join("pwd.txt");
+
+        #[cfg(windows)]
+        let script = format!("cd > \"{}\"", out_file.display());
+        #[cfg(not(windows))]
+        let script = format!("pwd > '{}'", out_file.display());
+
+        run_blocking_command(&script, &[target], &sub).unwrap();
+        let recorded = std::fs::read_to_string(&out_file).unwrap();
+        let expected = std::fs::canonicalize(&sub).unwrap();
+        let actual = std::fs::canonicalize(recorded.trim()).unwrap();
+        assert_eq!(actual, expected);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -1,6 +1,6 @@
 ---
 title: Theme Reference (themes/*.toml)
-description: Complete list of all 32 color keys, accepted formats, and defaults for custom themes in $HOME/.config/lsi/themes/<name>.toml.
+description: Complete list of all 34 color keys, accepted formats, and defaults for custom themes in $HOME/.config/lsi/themes/<name>.toml.
 ---
 
 Store custom palettes as `$HOME/.config/lsi/themes/<name>.toml` (for example `$HOME/.config/lsi/themes/my-theme.toml`) and activate them by setting `theme = "<name>"` in `$HOME/.config/lsi/config.toml` or passing `--theme <name>`. Files matching any of the 7 built-in theme names are ignored, and any omitted key inherits its value from `eza-dark`.
@@ -94,6 +94,13 @@ archive_fg = ["barred"]
 | `group_fg` | `"#abb2bf"` | Group name in the ownership column |
 | `date_fg` | `"#56b6c2"` | Modification timestamps |
 
+### Inline Row Messages
+
+| Key | Default (`eza-dark`) | Description |
+| --- | --- | --- |
+| `message_success` | `"#98c379"` | Success notification text displayed after an item's name (such as `✓ path copied`) |
+| `message_alert` | `"#e06c75"` | Alert/failure notification text displayed after an item's name (such as `✗ copy failed`) |
+
 ## Full Example
 
 ```toml
@@ -135,4 +142,7 @@ owner_self = "#e5c07b"
 owner_other = "#d19a66"
 group_fg = "#abb2bf"
 date_fg = "#56b6c2"
+
+message_success = "#98c379"
+message_alert = "#e06c75"
 ```

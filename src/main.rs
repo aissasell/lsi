@@ -1,5 +1,6 @@
 mod app;
 mod cli;
+mod clipboard;
 mod config;
 mod fs_entry;
 mod fs_ops;
@@ -7,12 +8,13 @@ mod icons;
 mod keybinds;
 mod openers;
 mod preview;
+mod term_cwd;
 mod theme;
 mod ui;
 mod video_preview;
 
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -42,12 +44,14 @@ type InlineTerminal = Terminal<CrosstermBackend<io::Stdout>>;
 fn main() -> Result<()> {
     let args = Args::parse();
     let cwd_file = args.cwd_file.clone();
+    let initial_cwd = std::env::current_dir().ok();
     let mut app = App::new(args)?;
 
     install_panic_hook();
     enable_terminal_modes()?;
 
-    let run_result = run_event_loop(&mut app);
+    let mut emitted_cwd_osc = false;
+    let run_result = run_event_loop(&mut app, &mut emitted_cwd_osc);
 
     if let Err(err) = restore_terminal_modes() {
         eprintln!("Failed to restore terminal: {err}");
@@ -55,6 +59,11 @@ fn main() -> Result<()> {
 
     match run_result {
         Ok(change_dir) => {
+            if emitted_cwd_osc && (!change_dir || cwd_file.is_none()) {
+                if let Some(ref orig) = initial_cwd {
+                    term_cwd::emit_cwd_osc_to_stdout(orig);
+                }
+            }
             if app.list_on_exit {
                 let mut stdout = io::stdout().lock();
                 ui::write_listing(&app, &mut stdout)?;
@@ -64,17 +73,25 @@ fn main() -> Result<()> {
             app.write_cwd_file(cwd_file.as_deref(), change_dir)?;
             Ok(())
         }
-        Err(err) => Err(err),
+        Err(err) => {
+            if emitted_cwd_osc {
+                if let Some(ref orig) = initial_cwd {
+                    term_cwd::emit_cwd_osc_to_stdout(orig);
+                }
+            }
+            Err(err)
+        }
     }
 }
 
-fn run_event_loop(app: &mut App) -> Result<bool> {
+fn run_event_loop(app: &mut App, emitted_cwd_osc: &mut bool) -> Result<bool> {
     let mut current_height = app.desired_inline_height();
     let mut terminal = init_inline_terminal(current_height)?;
 
     loop {
         app.ensure_image_picker_ready();
         let _ = app.poll_preview_results();
+        let _ = app.prune_expired_entry_messages();
         if app.take_pending_graphics_clear() {
             clear_terminal_graphics(&mut io::stdout(), app.uses_kitty_graphics())?;
         }
@@ -94,8 +111,18 @@ fn run_event_loop(app: &mut App) -> Result<bool> {
 
         terminal.draw(|frame| ui::draw(frame, app))?;
 
-        if app.preview_in_flight && !event::poll(Duration::from_millis(16))? {
-            continue;
+        let poll_timeout = match (app.preview_in_flight, app.next_entry_message_expiry()) {
+            (true, Some(rem)) => {
+                Some(Duration::from_millis(16).min(rem.max(Duration::from_millis(1))))
+            }
+            (true, None) => Some(Duration::from_millis(16)),
+            (false, Some(rem)) => Some(rem.max(Duration::from_millis(1))),
+            (false, None) => None,
+        };
+        if let Some(timeout) = poll_timeout {
+            if !event::poll(timeout)? {
+                continue;
+            }
         }
 
         match event::read()? {
@@ -122,10 +149,15 @@ fn run_event_loop(app: &mut App) -> Result<bool> {
                     terminal.set_cursor_position(origin)?;
                     restore_terminal_modes()?;
 
+                    if opener.is_blocking() {
+                        term_cwd::emit_cwd_osc_to_stdout(&app.current_dir);
+                        *emitted_cwd_osc = true;
+                    }
+
                     let run_result = match opener {
-                        ResolvedOpener::BuiltinEdit => launch_editor(&paths),
+                        ResolvedOpener::BuiltinEdit => launch_editor(&paths, &app.current_dir),
                         ResolvedOpener::Command { ref run, .. } => {
-                            openers::run_blocking_command(run, &paths)
+                            openers::run_blocking_command(run, &paths, &app.current_dir)
                         }
                         ResolvedOpener::BuiltinSystem => Ok(()),
                     };
@@ -228,7 +260,7 @@ fn install_panic_hook() {
     }));
 }
 
-fn launch_editor(paths: &[PathBuf]) -> io::Result<()> {
+fn launch_editor(paths: &[PathBuf], cwd: &Path) -> io::Result<()> {
     let configured = std::env::var("VISUAL")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -237,7 +269,11 @@ fn launch_editor(paths: &[PathBuf]) -> io::Result<()> {
     if let Some(editor_cmd) = configured {
         let mut parts = editor_cmd.split_whitespace();
         if let Some(program) = parts.next() {
-            let status = Command::new(program).args(parts).args(paths).status()?;
+            let status = Command::new(program)
+                .args(parts)
+                .args(paths)
+                .current_dir(cwd)
+                .status()?;
             if !status.success() {
                 return Err(io::Error::other(format!(
                     "{program} exited with status {status}"
@@ -253,7 +289,7 @@ fn launch_editor(paths: &[PathBuf]) -> io::Result<()> {
     let fallbacks: &[&str] = &["vi", "nano"];
 
     for fallback in fallbacks {
-        match Command::new(fallback).args(paths).status() {
+        match Command::new(fallback).args(paths).current_dir(cwd).status() {
             Ok(status) => {
                 if !status.success() {
                     return Err(io::Error::other(format!(
