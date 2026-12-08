@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing GitHub Release tag to package (e.g. 1.4.0)'
+        description: "Existing GitHub Release tag to package (e.g. 1.4.0)"
         required: true
         type: string
       publish_apt:
-        description: 'Also publish .deb packages to the GitHub Pages APT repo (aissasell/apt)'
+        description: "Also publish .deb packages to the GitHub Pages APT repo (aissasell/apt)"
         required: false
         default: true
         type: boolean
@@ -188,7 +188,7 @@ jobs:
           gpg --batch --yes --armor --export "$KEY_ID" > pubkey.gpg
           touch .nojekyll
           if [ ! -f public/packages/lsi.html ]; then
-            cat > public/packages/index.html << 'EOF'
+            cat > public/packages/lsi.html << 'EOF'
           <!DOCTYPE html>
           <html lang="en">
           <head><meta charset="utf-8"><title>aissasell APT Repository</title></head>
