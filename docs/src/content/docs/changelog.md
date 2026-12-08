@@ -5,6 +5,12 @@ description: Release history and notable changes for lsi.
 
 All notable changes to `lsi` are documented on this page.
 
+## [1.6.1] — 2026-12-08
+
+### Fixed
+
+- **Dynamic `Date Modified` column width (`src/ui.rs`)**: Sized the `Date Modified` column dynamically to fit its header and visible human-readable timestamps (matching `Size`, `User`, and `Group`) so `Date Modified` and `Name` share the same 1-space inter-column gap as all other columns in both the live TUI and `--list-on-exit` output.
+
 ## [1.6.0] — 2026-12-07
 
 ### Added
