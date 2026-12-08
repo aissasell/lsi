@@ -188,6 +188,7 @@ jobs:
           gpg --batch --yes --armor --export "$KEY_ID" > pubkey.gpg
           touch .nojekyll
           if [ ! -f public/packages/lsi.html ]; then
+            mkdir -p public/packages
             cat > public/packages/lsi.html << 'EOF'
           <!DOCTYPE html>
           <html lang="en">
