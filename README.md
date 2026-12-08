@@ -17,10 +17,10 @@
 - **Inline viewport**: Renders below your prompt without taking over the alternate screen, dynamically scaling up to `--max-rows` (with optional `--list-on-exit` / `list_on_exit` to clear the UI and print the full directory listing on quit).
 - **`eza`-style metadata & Nerd Font icons**: Colorized permissions, human-readable sizes, ownership, human-readable timestamps (relative up to 5 days, then `eza`-style dates), and semantic file/folder icons.
 - **Fast navigation & live search**: Step through directories with cyclic vertical wrapping, jump back/forward in history, sort, and filter in real time with `/`.
-- **File operations**: Multi-select, copy/cut/paste, move to Trash or permanently delete, create, and inline rename.
+- **File operations**: Multi-select, copy/cut/paste, copy full path(s) to clipboard (`Y`, with inline `✓ path copied` feedback), move to Trash or permanently delete, create, and inline rename.
 - **Side-by-side previews**: Asynchronous syntax highlighting, inline images (Kitty, iTerm2, Sixel, half-blocks), video thumbnails, and directory listings.
-- **Custom openers, editor & shell integration**: Configure Yazi-style `[opener]` / `[open]` rules in `config.toml`, choose openers via the interactive **Open with…** modal (`O` / `Shift+Enter`) with multi-select support, open files in `$VISUAL`/`$EDITOR`, and optionally `cd` on exit via `--cwd-file`.
-- **Customizable**: 7 built-in UI themes, 32 built-in syntax highlighting themes, plus optional `config.toml`, `themes/*.toml` (with customizable entry & selection text styles: `regular`, `bold`, `italic`, `underlined`, `barred`), `themes/*.tmTheme`, and `keybinds.toml`.
+- **Custom openers, editor & shell integration**: Configure Yazi-style `[opener]` / `[open]` rules in `config.toml`, choose openers via the interactive **Open with…** modal.
+- **Customizable**: 7 built-in UI themes, 32 built-in syntax highlighting themes, plus optional `config.toml`, `themes/*.toml` (with customizable entry & selection text styles and inline `message_success` / `message_alert` colors), `themes/*.tmTheme`, and `keybinds.toml`.
 
 ## Prerequisites
 

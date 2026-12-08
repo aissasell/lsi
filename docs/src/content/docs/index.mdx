@@ -31,13 +31,13 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
  <Card title="Custom Openers & $EDITOR Integration" icon="pencil">
   Configure Yazi-style <code>[opener]</code> / <code>[open]</code> rules in <code>config.toml</code>, open files in <code>$VISUAL</code> / <code>$EDITOR</code> with <code>Enter</code>, <code>l</code>, or <code>e</code>, or press <code>O</code> / <code>Shift+Enter</code> for the interactive <strong>Open with…</strong> modal.
  </Card>
- <Card title="Shell Integration (cd on Exit)" icon="rocket">
-  Use <code>--cwd-file</code> with a Fish, Bash, or Zsh wrapper: press <code>q</code> to exit and <code>cd</code> into the browsed directory, or <code>Q</code> / <code>Esc</code> to exit without changing directories.
+ <Card title="Shell Integration & CWD Sync" icon="rocket">
+  Use <code>--cwd-file</code> with a Fish, Bash, or Zsh wrapper to <code>cd</code> on exit with <code>q</code> (or <code>Q</code> / <code>Esc</code> without changing directory), plus automatic <code>OSC 7</code> / <code>OSC 9;9</code> working-directory sync when launching blocking openers so new split panes open in the browsed folder.
  </Card>
  <Card title="Live Preview & Filtering" icon="magnifier">
   Toggle an async preview pane with <code>v</code> or <code>Tab</code> (<code>syntect</code> highlighting, inline images, video thumbnails, <code>J</code>/<code>K</code> scroll), and filter entries live with <code>/</code>.
  </Card>
  <Card title="TOML Configuration, Keybindings & Themes" icon="setting">
-  Customize defaults in <code>~/.config/lsi/config.toml</code>, remap any shortcut in <code>~/.config/lsi/keybinds.toml</code>, and store named custom palettes (colors &amp; entry text styles) in <code>~/.config/lsi/themes/</code> alongside 7 built-in themes.
+  Customize defaults in <code>~/.config/lsi/config.toml</code>, remap any shortcut in <code>~/.config/lsi/keybinds.toml</code>, and store named custom palettes (entry text styles and <code>message_success</code> / <code>message_alert</code> inline notification colors) in <code>~/.config/lsi/themes/</code> alongside 7 built-in themes.
  </Card>
 </CardGrid>
