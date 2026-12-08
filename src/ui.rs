@@ -20,6 +20,27 @@ const ENTRY_TEXT_MODIFIERS: Modifier = Modifier::BOLD
     .union(Modifier::ITALIC)
     .union(Modifier::UNDERLINED)
     .union(Modifier::CROSSED_OUT);
+const DATE_MODIFIED_HEADER: &str = "Date Modified";
+
+fn format_visible_times(app: &App) -> Vec<String> {
+    if !app.show_time {
+        return Vec::new();
+    }
+    app.visible_entries
+        .iter()
+        .map(|e| format_time(e.modified))
+        .collect()
+}
+
+fn time_column_width(formatted_times: &[String]) -> usize {
+    let min_w = DATE_MODIFIED_HEADER.width();
+    formatted_times
+        .iter()
+        .map(|t| t.width())
+        .max()
+        .unwrap_or(min_w)
+        .max(min_w)
+}
 
 /// Renders the entire `lsi` interface for the current frame.
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -145,7 +166,12 @@ pub fn write_listing<W: Write>(app: &App, out: &mut W) -> io::Result<()> {
     } else {
         (0, 0)
     };
-    let time_w = 16_usize;
+    let formatted_times = format_visible_times(app);
+    let time_w = if app.show_time {
+        time_column_width(&formatted_times)
+    } else {
+        0
+    };
 
     let header_style = Style::default()
         .fg(theme.muted)
@@ -187,7 +213,7 @@ pub fn write_listing<W: Write>(app: &App, out: &mut W) -> io::Result<()> {
     }
     if app.show_time {
         write_padded_cell(
-            &Line::from(Span::styled("Date Modified", header_style)),
+            &Line::from(Span::styled(DATE_MODIFIED_HEADER, header_style)),
             time_w,
             false,
             out,
@@ -197,7 +223,7 @@ pub fn write_listing<W: Write>(app: &App, out: &mut W) -> io::Result<()> {
     write_styled_line(&Line::from(Span::styled("Name", header_style)), out)?;
     out.write_all(b"\n")?;
 
-    for entry in &app.visible_entries {
+    for (idx, entry) in app.visible_entries.iter().enumerate() {
         if app.show_permissions {
             let line = permission_line(entry, &theme);
             write_padded_cell(&line, perm_w, false, out)?;
@@ -229,10 +255,8 @@ pub fn write_listing<W: Write>(app: &App, out: &mut W) -> io::Result<()> {
             out.write_all(b" ")?;
         }
         if app.show_time {
-            let time_line = Line::from(Span::styled(
-                format_time(entry.modified),
-                Style::default().fg(theme.date_fg),
-            ));
+            let time_str = formatted_times.get(idx).map(String::as_str).unwrap_or("-");
+            let time_line = Line::from(Span::styled(time_str, Style::default().fg(theme.date_fg)));
             write_padded_cell(&time_line, time_w, false, out)?;
             out.write_all(b" ")?;
         }
@@ -369,9 +393,11 @@ fn render_table(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, sho
             .clamp(5, 16) as u16;
         widths.push(Constraint::Length(max_group_w));
     }
+    let formatted_times = format_visible_times(app);
     if app.show_time {
-        header_cells.push(Cell::from("Date Modified"));
-        widths.push(Constraint::Length(16));
+        header_cells.push(Cell::from(DATE_MODIFIED_HEADER));
+        let max_time_w = time_column_width(&formatted_times) as u16;
+        widths.push(Constraint::Length(max_time_w));
     }
 
     header_cells.push(Cell::from("Name"));
@@ -388,7 +414,15 @@ fn render_table(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, sho
     let rows: Vec<Row> = app
         .visible_entries
         .iter()
-        .map(|entry| build_entry_row(entry, app, theme))
+        .enumerate()
+        .map(|(idx, entry)| {
+            build_entry_row(
+                entry,
+                app,
+                theme,
+                formatted_times.get(idx).map(String::as_str),
+            )
+        })
         .collect();
 
     let empty_hint = if app.visible_entries.is_empty() {
@@ -495,7 +529,12 @@ fn render_table(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, sho
     }
 }
 
-fn build_entry_row<'a>(entry: &FileEntry, app: &App, theme: &Theme) -> Row<'a> {
+fn build_entry_row<'a>(
+    entry: &FileEntry,
+    app: &App,
+    theme: &Theme,
+    formatted_time: Option<&str>,
+) -> Row<'a> {
     let mut cells = Vec::new();
 
     if app.show_permissions {
@@ -521,7 +560,7 @@ fn build_entry_row<'a>(entry: &FileEntry, app: &App, theme: &Theme) -> Row<'a> {
     }
     if app.show_time {
         cells.push(Cell::from(Span::styled(
-            format_time(entry.modified),
+            formatted_time.unwrap_or("-").to_string(),
             Style::default().fg(theme.date_fg),
         )));
     }
@@ -2148,6 +2187,72 @@ toggle_help = "F1"
         let stripped = strip_ansi(&String::from_utf8(raw_buf).unwrap());
         assert!(!stripped.contains("✓ path copied"));
         assert!(!stripped.contains("✗ copy failed"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn date_modified_column_sizes_dynamically_with_uniform_column_spacing() {
+        use std::time::{Duration, SystemTime};
+
+        let base = std::env::temp_dir().join(format!("lsi_date_col_width_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("alpha.txt"), "hello\n").unwrap();
+
+        let args = Args::try_parse_from([
+            "lsi",
+            "-l",
+            "--no-icons",
+            "--no-borders",
+            "--no-footer",
+            base.to_str().unwrap(),
+        ])
+        .unwrap();
+        let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
+
+        // 1. Short timestamp ("2 mins ago", 10 chars < 13-char "Date Modified" header)
+        app.visible_entries[0].modified = Some(SystemTime::now() - Duration::from_secs(120));
+
+        let backend = TestBackend::new(120, 6);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let tui_out = buffer_to_string(&terminal);
+        let tui_lines: Vec<&str> = tui_out.lines().collect();
+        assert!(tui_lines[0].contains("Permissions Size "));
+        assert!(tui_lines[0].contains("Date Modified Name"));
+        assert!(!tui_lines[0].contains("Date Modified  Name"));
+        assert!(tui_lines[1].contains("2 mins ago    alpha.txt"));
+
+        let mut list_buf = Vec::new();
+        write_listing(&app, &mut list_buf).unwrap();
+        let list_out = strip_ansi(&String::from_utf8(list_buf).unwrap());
+        let list_lines: Vec<&str> = list_out.lines().collect();
+        assert!(list_lines[0].contains("Permissions Size "));
+        assert!(list_lines[0].contains("Date Modified Name"));
+        assert!(!list_lines[0].contains("Date Modified  Name"));
+        assert!(list_lines[1].contains("2 mins ago    alpha.txt"));
+
+        // 2. Wide timestamp ("2 days ago HH:MM", 16 chars > 13-char header) expands cleanly with 1-space gap
+        let two_days_ts = Some(SystemTime::now() - Duration::from_secs(2 * 86_400));
+        let expected_ts = format_time(two_days_ts);
+        assert_eq!(expected_ts.width(), 16);
+        app.visible_entries[0].modified = two_days_ts;
+
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let wide_tui = buffer_to_string(&terminal);
+        let wide_tui_lines: Vec<&str> = wide_tui.lines().collect();
+        assert!(wide_tui_lines[0].contains("Date Modified    Name"));
+        assert!(wide_tui_lines[1].contains(&format!("{expected_ts} alpha.txt")));
+        assert!(!wide_tui_lines[1].contains(&format!("{expected_ts}  alpha.txt")));
+
+        let mut wide_list_buf = Vec::new();
+        write_listing(&app, &mut wide_list_buf).unwrap();
+        let wide_list = strip_ansi(&String::from_utf8(wide_list_buf).unwrap());
+        let wide_list_lines: Vec<&str> = wide_list.lines().collect();
+        assert!(wide_list_lines[0].contains("Date Modified    Name"));
+        assert!(wide_list_lines[1].contains(&format!("{expected_ts} alpha.txt")));
+        assert!(!wide_list_lines[1].contains(&format!("{expected_ts}  alpha.txt")));
 
         let _ = fs::remove_dir_all(&base);
     }

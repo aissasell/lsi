@@ -5,6 +5,12 @@ All notable changes to `lsi` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Dynamic `Date Modified` column width (`src/ui.rs`)**: Sized the `Date Modified` column dynamically to fit its header and visible human-readable timestamps (matching `Size`, `User`, and `Group`) so `Date Modified` and `Name` share the same 1-space inter-column gap as all other columns in both the live TUI and `--list-on-exit` output.
+
 ## [1.6.0] - 2026-12-07
 
 ### Added
