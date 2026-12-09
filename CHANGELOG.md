@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Three-state `on_exit` config option (`src/config.rs`, `src/cli.rs`, `src/app.rs`, `src/main.rs`)**: Replaced the boolean `list_on_exit` key in `config.toml` with `on_exit = "keep" | "list" | "clear"` (default `"keep"`, without a `list_on_exit` config alias). `"clear"` erases the entire inline viewport cleanly on exit without printing a listing, while `--list-on-exit` (`list`) and `--no-list-on-exit` (`keep`) CLI overrides remain supported.
+- **Three-state `on_exit` config option (`src/config.rs`, `src/cli.rs`, `src/app.rs`, `src/main.rs`)**: Replaced the boolean `list_on_exit` key in `config.toml` with `on_exit = "keep" | "list" | "clear"` (default `"keep").`"clear"`erases the entire inline viewport cleanly on exit without printing a listing, while`--list-on-exit`(`list`) and`--no-list-on-exit`(`keep`) CLI overrides remain supported.
 
 ## [1.6.1] - 2026-12-08
 
