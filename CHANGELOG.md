@@ -5,6 +5,16 @@ All notable changes to `lsi` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **On-demand list exit keybinding (`src/keybinds.rs`, `src/app.rs`, `src/ui.rs`, `src/main.rs`)**: Added customizable `exit_list` action (default `Ctrl+l` in Normal and Help modes) to quit, write `current_dir` to `--cwd-file` (`cd`), clear the UI, and print the full directory listing regardless of the configured `on_exit` mode.
+
+### Changed
+
+- **Three-state `on_exit` config option (`src/config.rs`, `src/cli.rs`, `src/app.rs`, `src/main.rs`)**: Replaced the boolean `list_on_exit` key in `config.toml` with `on_exit = "keep" | "list" | "clear"` (default `"keep"`, without a `list_on_exit` config alias). `"clear"` erases the entire inline viewport cleanly on exit without printing a listing, while `--list-on-exit` (`list`) and `--no-list-on-exit` (`keep`) CLI overrides remain supported.
+
 ## [1.6.1] - 2026-12-08
 
 ### Fixed

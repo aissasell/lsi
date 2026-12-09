@@ -34,8 +34,14 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use crate::app::{App, AppAction};
 use crate::cli::Args;
+use crate::config::ExitBehavior;
 use crate::openers::ResolvedOpener;
 use crate::preview::clear_terminal_graphics;
+
+struct QuitOutcome {
+    change_dir: bool,
+    exit_behavior: ExitBehavior,
+}
 
 static KEYBOARD_ENHANCEMENT_ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -58,17 +64,24 @@ fn main() -> Result<()> {
     }
 
     match run_result {
-        Ok(change_dir) => {
+        Ok(QuitOutcome {
+            change_dir,
+            exit_behavior,
+        }) => {
             if emitted_cwd_osc && (!change_dir || cwd_file.is_none()) {
                 if let Some(ref orig) = initial_cwd {
                     term_cwd::emit_cwd_osc_to_stdout(orig);
                 }
             }
-            if app.list_on_exit {
-                let mut stdout = io::stdout().lock();
-                ui::write_listing(&app, &mut stdout)?;
-            } else {
-                println!();
+            match exit_behavior {
+                ExitBehavior::Keep => {
+                    println!();
+                }
+                ExitBehavior::List => {
+                    let mut stdout = io::stdout().lock();
+                    ui::write_listing(&app, &mut stdout)?;
+                }
+                ExitBehavior::Clear => {}
             }
             app.write_cwd_file(cwd_file.as_deref(), change_dir)?;
             Ok(())
@@ -84,7 +97,7 @@ fn main() -> Result<()> {
     }
 }
 
-fn run_event_loop(app: &mut App, emitted_cwd_osc: &mut bool) -> Result<bool> {
+fn run_event_loop(app: &mut App, emitted_cwd_osc: &mut bool) -> Result<QuitOutcome> {
     let mut current_height = app.desired_inline_height();
     let mut terminal = init_inline_terminal(current_height)?;
 
@@ -127,17 +140,29 @@ fn run_event_loop(app: &mut App, emitted_cwd_osc: &mut bool) -> Result<bool> {
 
         match event::read()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => match app.handle_key(key) {
-                AppAction::Quit { change_dir } => {
+                AppAction::Quit {
+                    change_dir,
+                    exit_behavior,
+                } => {
                     if app.uses_kitty_graphics() {
                         clear_terminal_graphics(&mut io::stdout(), true)?;
                     }
-                    if app.list_on_exit {
-                        app.prepare_list_on_exit();
-                        clear_inline_exit(&mut terminal)?;
-                    } else {
-                        finalize_inline_exit(&mut terminal)?;
+                    match exit_behavior {
+                        ExitBehavior::Keep => {
+                            finalize_inline_exit(&mut terminal)?;
+                        }
+                        ExitBehavior::List => {
+                            app.prepare_list_on_exit();
+                            clear_inline_exit(&mut terminal)?;
+                        }
+                        ExitBehavior::Clear => {
+                            clear_inline_exit(&mut terminal)?;
+                        }
                     }
-                    return Ok(change_dir);
+                    return Ok(QuitOutcome {
+                        change_dir,
+                        exit_behavior,
+                    });
                 }
                 AppAction::RunOpener { opener, paths } => {
                     if app.uses_kitty_graphics() {

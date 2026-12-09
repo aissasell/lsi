@@ -10,7 +10,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::TableState;
 
 use crate::cli::{Args, SortField};
-use crate::config::{load_named_theme, load_user_config, LoadedConfig, ThemeLoadOutcome};
+use crate::config::{load_named_theme, load_user_config, ExitBehavior, LoadedConfig, ThemeLoadOutcome};
 use crate::fs_entry::{current_uid, read_directory_with_cache, FileEntry, IdentityCache};
 use crate::fs_ops;
 use crate::keybinds::{Keybinds, NormalAction};
@@ -98,6 +98,7 @@ pub enum AppAction {
     None,
     Quit {
         change_dir: bool,
+        exit_behavior: ExitBehavior,
     },
     RunOpener {
         opener: ResolvedOpener,
@@ -132,7 +133,7 @@ pub struct App {
     pub show_preview: bool,
     pub show_borders: bool,
     pub show_footer: bool,
-    pub list_on_exit: bool,
+    pub on_exit: ExitBehavior,
     pub max_rows: u16,
 
     pub theme_name: ThemeName,
@@ -212,10 +213,10 @@ impl App {
             .show_footer_override()
             .or(cfg.show_footer)
             .unwrap_or(true);
-        let list_on_exit = args
-            .list_on_exit_override()
-            .or(cfg.list_on_exit)
-            .unwrap_or(false);
+        let on_exit = args
+            .on_exit_override()
+            .or(cfg.on_exit)
+            .unwrap_or_default();
         let dirs_first = args.dirs_first_override().or(cfg.dirs_first).unwrap_or(true);
         let sort_reverse = args.reverse || cfg.reverse.unwrap_or(false);
         let sort_field = args.sort.or(cfg.sort).unwrap_or(SortField::Name);
@@ -310,7 +311,7 @@ impl App {
             show_preview,
             show_borders,
             show_footer,
-            list_on_exit,
+            on_exit,
             max_rows,
             theme_name,
             custom_theme,
@@ -886,7 +887,7 @@ impl App {
 
     fn handle_open_with_key(&mut self, key: KeyEvent) -> AppAction {
         if self.keybinds.matches_force_quit(key) {
-            return AppAction::Quit { change_dir: false };
+            return self.quit_action(false);
         }
         let len = self.open_with_choices.len();
         if len == 0 {
@@ -954,9 +955,16 @@ impl App {
         AppAction::None
     }
 
+    fn quit_action(&self, change_dir: bool) -> AppAction {
+        AppAction::Quit {
+            change_dir,
+            exit_behavior: self.on_exit,
+        }
+    }
+
     fn handle_confirm_delete_key(&mut self, key: KeyEvent) -> AppAction {
         if self.keybinds.matches_force_quit(key) {
-            return AppAction::Quit { change_dir: false };
+            return self.quit_action(false);
         }
         if Keybinds::matches(&self.keybinds.confirm_delete, key) {
             self.execute_permanent_delete();
@@ -974,7 +982,7 @@ impl App {
 
     fn handle_help_key(&mut self, key: KeyEvent) -> AppAction {
         if self.keybinds.matches_force_quit(key) {
-            return AppAction::Quit { change_dir: false };
+            return self.quit_action(false);
         }
         if Keybinds::matches(&self.keybinds.toggle_help, key)
             || Keybinds::matches(&self.keybinds.close_help, key)
@@ -983,17 +991,23 @@ impl App {
             return AppAction::None;
         }
         if Keybinds::matches(&self.keybinds.quit_cd, key) {
-            return AppAction::Quit { change_dir: true };
+            return self.quit_action(true);
+        }
+        if Keybinds::matches(&self.keybinds.exit_list, key) {
+            return AppAction::Quit {
+                change_dir: true,
+                exit_behavior: ExitBehavior::List,
+            };
         }
         if Keybinds::matches(&self.keybinds.quit, key) {
-            return AppAction::Quit { change_dir: false };
+            return self.quit_action(false);
         }
         AppAction::None
     }
 
     fn handle_search_key(&mut self, key: KeyEvent) -> AppAction {
         if self.keybinds.matches_force_quit(key) {
-            return AppAction::Quit { change_dir: false };
+            return self.quit_action(false);
         }
         if Keybinds::matches(&self.keybinds.search_cancel, key) {
             self.search_query.clear();
@@ -1031,8 +1045,12 @@ impl App {
         };
 
         match action {
-            NormalAction::QuitCd => AppAction::Quit { change_dir: true },
-            NormalAction::Quit => AppAction::Quit { change_dir: false },
+            NormalAction::QuitCd => self.quit_action(true),
+            NormalAction::ExitList => AppAction::Quit {
+                change_dir: true,
+                exit_behavior: ExitBehavior::List,
+            },
+            NormalAction::Quit => self.quit_action(false),
 
             // Vertical scrolling
             NormalAction::MoveDown => {
@@ -1279,7 +1297,7 @@ impl App {
                     self.status_message = Some("Filter cleared".to_string());
                     AppAction::None
                 } else {
-                    AppAction::Quit { change_dir: false }
+                    self.quit_action(false)
                 }
             }
             NormalAction::ToggleHelp => {
@@ -1619,7 +1637,7 @@ impl App {
 
     fn handle_create_item_key(&mut self, key: KeyEvent) -> AppAction {
         if self.keybinds.matches_force_quit(key) {
-            return AppAction::Quit { change_dir: false };
+            return self.quit_action(false);
         }
         if Keybinds::matches(&self.keybinds.create_cancel, key) {
             self.create_input.clear();
@@ -1711,7 +1729,7 @@ impl App {
 
     fn handle_rename_item_key(&mut self, key: KeyEvent) -> AppAction {
         if self.keybinds.matches_force_quit(key) {
-            return AppAction::Quit { change_dir: false };
+            return self.quit_action(false);
         }
         if Keybinds::matches(&self.keybinds.rename_clear, key) {
             let byte_idx = char_to_byte_idx(&self.rename_input, self.rename_cursor);
@@ -2286,12 +2304,22 @@ mod tests {
         assert_eq!(app.input_mode, InputMode::Normal);
         assert_eq!(app.visible_entries.len(), 3);
 
-        // Help modal and quit with 'q'
+        // Help modal and quit with 'q' or Ctrl+l
         app.handle_key(KeyEvent::from(KeyCode::Char('?')));
         assert_eq!(app.input_mode, InputMode::Help);
         assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL)),
+            AppAction::Quit {
+                change_dir: true,
+                exit_behavior: ExitBehavior::List,
+            }
+        );
+        assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Char('q'))),
-            AppAction::Quit { change_dir: true }
+            AppAction::Quit {
+                change_dir: true,
+                exit_behavior: ExitBehavior::Keep,
+            }
         );
 
         let _ = fs::remove_dir_all(&root);
@@ -2396,7 +2424,7 @@ mod tests {
             r#"
 show_borders = false
 show_footer = false
-list_on_exit = true
+on_exit = "list"
 show_hidden = true
 show_permissions = true
 show_size = false
@@ -2428,7 +2456,7 @@ theme = "catppuccin-mocha-mauve"
         let mut app = App::new_with_config(args, loaded.clone()).unwrap();
         assert!(!app.show_borders);
         assert!(!app.show_footer);
-        assert!(app.list_on_exit);
+        assert_eq!(app.on_exit, ExitBehavior::List);
         assert!(app.show_hidden);
         assert!(app.show_permissions);
         assert!(!app.show_size);
@@ -2464,7 +2492,7 @@ theme = "catppuccin-mocha-mauve"
         let app_cli = App::new_with_config(cli_override, loaded.clone()).unwrap();
         assert!(app_cli.show_borders);
         assert!(app_cli.show_footer);
-        assert!(!app_cli.list_on_exit);
+        assert_eq!(app_cli.on_exit, ExitBehavior::Keep);
         assert!(app_cli.show_size);
         assert_eq!(app_cli.theme_name, ThemeName::Nord);
         assert_eq!(app_cli.max_rows, 30);
@@ -2521,7 +2549,10 @@ theme = "catppuccin-mocha-mauve"
         // 'Q' quits without changing dir and does not write cwd_file
         assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Char('Q'))),
-            AppAction::Quit { change_dir: false }
+            AppAction::Quit {
+                change_dir: false,
+                exit_behavior: ExitBehavior::Keep,
+            }
         );
         app.write_cwd_file(Some(&cwd_file), false).unwrap();
         assert!(!cwd_file.exists());
@@ -2539,13 +2570,19 @@ theme = "catppuccin-mocha-mauve"
         assert!(app.search_query.is_empty());
         assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Esc)),
-            AppAction::Quit { change_dir: false }
+            AppAction::Quit {
+                change_dir: false,
+                exit_behavior: ExitBehavior::Keep,
+            }
         );
 
         // 'q' quits with change_dir: true and writes current_dir to cwd_file
         assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Char('q'))),
-            AppAction::Quit { change_dir: true }
+            AppAction::Quit {
+                change_dir: true,
+                exit_behavior: ExitBehavior::Keep,
+            }
         );
         app.write_cwd_file(Some(&cwd_file), true).unwrap();
         let written = fs::read_to_string(&cwd_file).unwrap();
@@ -2601,7 +2638,10 @@ theme = "catppuccin-mocha-mauve"
         // Esc 3: quits without cd
         assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Esc)),
-            AppAction::Quit { change_dir: false }
+            AppAction::Quit {
+                change_dir: false,
+                exit_behavior: ExitBehavior::Keep,
+            }
         );
 
         let _ = fs::remove_dir_all(&root);
@@ -2990,18 +3030,57 @@ rename_clear = "Ctrl+k"
     }
 
     #[test]
-    fn list_on_exit_precedence_and_prepare_list_on_exit_clears_state() {
+    fn on_exit_precedence_exit_list_and_prepare_list_on_exit_clears_state() {
         let root = make_test_tree();
 
-        // Default list_on_exit is false
+        // Default on_exit is Keep
         let default_app = App::new_with_config(
             Args::try_parse_from(["lsi", root.to_str().unwrap()]).unwrap(),
             LoadedConfig::default(),
         )
         .unwrap();
-        assert!(!default_app.list_on_exit);
+        assert_eq!(default_app.on_exit, ExitBehavior::Keep);
 
-        // --list-on-exit overrides default to true, with borders/footer/preview enabled
+        // Config "clear" applies to q / Q / Esc, while Ctrl+l (exit_list) forces List + cd
+        let mut clear_loaded = LoadedConfig::default();
+        clear_loaded.config.on_exit = Some(ExitBehavior::Clear);
+        let mut clear_app = App::new_with_config(
+            Args::try_parse_from(["lsi", root.to_str().unwrap()]).unwrap(),
+            clear_loaded.clone(),
+        )
+        .unwrap();
+        assert_eq!(clear_app.on_exit, ExitBehavior::Clear);
+        assert_eq!(
+            clear_app.handle_key(KeyEvent::from(KeyCode::Char('q'))),
+            AppAction::Quit {
+                change_dir: true,
+                exit_behavior: ExitBehavior::Clear,
+            }
+        );
+        assert_eq!(
+            clear_app.handle_key(KeyEvent::from(KeyCode::Char('Q'))),
+            AppAction::Quit {
+                change_dir: false,
+                exit_behavior: ExitBehavior::Clear,
+            }
+        );
+        assert_eq!(
+            clear_app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL)),
+            AppAction::Quit {
+                change_dir: true,
+                exit_behavior: ExitBehavior::List,
+            }
+        );
+
+        // --no-list-on-exit overrides config "clear" to Keep
+        let override_keep = App::new_with_config(
+            Args::try_parse_from(["lsi", "--no-list-on-exit", root.to_str().unwrap()]).unwrap(),
+            clear_loaded,
+        )
+        .unwrap();
+        assert_eq!(override_keep.on_exit, ExitBehavior::Keep);
+
+        // --list-on-exit overrides default to List, with borders/footer/preview enabled
         let args = Args::try_parse_from([
             "lsi",
             "--preview",
@@ -3012,7 +3091,7 @@ rename_clear = "Ctrl+k"
         ])
         .unwrap();
         let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
-        assert!(app.list_on_exit);
+        assert_eq!(app.on_exit, ExitBehavior::List);
         assert!(app.show_preview);
         assert!(app.show_borders);
         assert!(app.show_footer);

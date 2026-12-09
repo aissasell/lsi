@@ -33,7 +33,7 @@ archive_fg = ["barred"]
 
 - **Defaults & backward compatibility**: `selected_fg`, `dir_fg`, and `exec_fg` default to `bold`; the remaining 9 keys default to `regular`. Specifying only a color (e.g. `dir_fg = "#89b4fa"` or `dir_fg = ["#89b4fa"]`) preserves that key's default style, while specifying any style keyword (including `"regular"`) replaces it.
 - **Mixing & conflicts**: Weights and decorations can be mixed freely (for example `["#e5c07b", "bold", "italic", "underlined", "barred"]`), except `"regular"` and `"bold"` — if both appear in the same key, `"bold"` is ignored while other modifiers remain active.
-- **Scope**: Entry styles apply to item filenames and symlink targets (`-> target`) in the main table, directory preview pane, and `--list-on-exit` output; Nerd Font icons, metadata columns, and the footer remain unstyled. When a row is highlighted, `selected_fg`'s style overrides the entry's text style.
+- **Scope**: Entry styles apply to item filenames and symlink targets (`-> target`) in the main table, directory preview pane, and list-on-exit output (`on_exit = "list"`, `--list-on-exit`, or `Ctrl+l`); Nerd Font icons, metadata columns, and the footer remain unstyled. When a row is highlighted, `selected_fg`'s style overrides the entry's text style.
 
 ## Color Keys
 

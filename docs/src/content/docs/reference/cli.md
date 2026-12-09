@@ -36,8 +36,8 @@ Options resolve in the following priority order (highest to lowest):
 | `--no-borders` | | `false` | Hide borders around table and preview panes |
 | `--footer` | | `true` | Show footer status bar and keybind hint bar |
 | `--no-footer` | | `false` | Hide footer status bar and keybind hint bar |
-| `--list-on-exit` | | `false` | Clear the inline interface on exit (closing previews, modals, borders, footer, highlights, and markers) and print the full directory listing regardless of `--max-rows` |
-| `--no-list-on-exit` | | `false` | Keep the interactive interface as-is on exit (overrides `list_on_exit` in `config.toml`) |
+| `--list-on-exit` | | `false` | Clear the inline interface on exit and print the full directory listing regardless of `--max-rows` (overrides `on_exit` in `config.toml`) |
+| `--no-list-on-exit` | | `false` | Keep the interactive interface as-is on exit (overrides `on_exit` in `config.toml`) |
 | `--theme <THEME>` | `eza-dark`, `catppuccin`, `dracula`, `nord`, `gruvbox`, `tokyo-night`, `solarized-light`, or `<name>` in `themes/<name>.toml` | `eza-dark` | Initial color theme (falls back to `eza-dark` if custom file is missing) |
 | `--sort <SORT>` | `name`, `size`, `modified`, `extension`, `type` | `name` | Initial sort field |
 | `-r, --reverse` | | `false` | Reverse sort order |

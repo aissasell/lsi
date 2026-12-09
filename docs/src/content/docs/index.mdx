@@ -23,7 +23,7 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 
 <CardGrid stagger>
  <Card title="Inline Viewport & Dynamic Height" icon="laptop">
-  Renders directly beneath your shell prompt, scaling dynamically with directory entries up to <code>--max-rows</code> (<code>-n</code>), with optional <code>--list-on-exit</code> to print the full listing on quit.
+  Renders directly beneath your shell prompt, scaling dynamically with directory entries up to <code>--max-rows</code> (<code>-n</code>), with configurable <code>on_exit</code> behavior (<code>"keep"</code>, <code>"list"</code>, or <code>"clear"</code>) and on-demand <code>Ctrl+l</code> listing exit.
  </Card>
  <Card title="eza-Inspired Columns & Nerd Fonts" icon="list-format">
   Displays per-character colorized permissions, human-readable sizes, owner/group names, human-readable modification timestamps (relative up to 5 days, then <code>eza</code>-style dates), and Nerd Font glyphs for folders and file extensions.

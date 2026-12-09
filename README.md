@@ -14,7 +14,7 @@
 
 ## Highlights
 
-- **Inline viewport**: Renders below your prompt without taking over the alternate screen, dynamically scaling up to `--max-rows` (with optional `--list-on-exit` / `list_on_exit` to clear the UI and print the full directory listing on quit).
+- **Inline viewport**: Renders below your prompt without taking over the alternate screen, dynamically scaling up to `--max-rows` (with configurable `on_exit = "keep" | "list" | "clear"` in `config.toml`, `--list-on-exit`, and `Ctrl+l` to quit, `cd`, and print the directory listing).
 - **`eza`-style metadata & Nerd Font icons**: Colorized permissions, human-readable sizes, ownership, human-readable timestamps (relative up to 5 days, then `eza`-style dates), and semantic file/folder icons.
 - **Fast navigation & live search**: Step through directories with cyclic vertical wrapping, jump back/forward in history, sort, and filter in real time with `/`.
 - **File operations**: Multi-select, copy/cut/paste, copy full path(s) to clipboard (`Y`, with inline `✓ path copied` feedback), move to Trash or permanently delete, create, and inline rename.

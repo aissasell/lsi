@@ -1281,6 +1281,10 @@ fn render_help_modal(frame: &mut Frame, theme: &Theme, kb: &Keybinds, area: Rect
             "Quit and cd (writes --cwd-file)",
         ),
         (
+            Keybinds::format_short(&kb.exit_list),
+            "Quit, cd, and list directory contents",
+        ),
+        (
             Keybinds::format_short(&kb.quit),
             "Quit without changing directory",
         ),
@@ -1746,7 +1750,7 @@ toggle_help = "F1"
         ])
         .unwrap();
         let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
-        assert!(app.list_on_exit);
+        assert_eq!(app.on_exit, crate::config::ExitBehavior::List);
         assert_eq!(app.max_rows, 4);
         assert_eq!(app.visible_entries.len(), 11);
 

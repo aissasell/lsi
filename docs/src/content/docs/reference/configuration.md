@@ -13,7 +13,7 @@ If `config.toml` contains a syntax or type error, `lsi` falls back to defaults.
 | --- | --- | --- | --- | --- |
 | `show_borders` | `borders` | `true` \| `false` | `true` | Show or hide borders around the file table and preview pane |
 | `show_footer` | `footer` | `true` \| `false` | `true` | Show or hide the footer status bar and keybind hint bar |
-| `list_on_exit` | | `true` \| `false` | `false` | Clear the inline interface on exit (closing previews, modals, borders, footer, highlights, and markers) and print the full directory listing regardless of `max_rows` |
+| `on_exit` | | `"keep"` \| `"list"` \| `"clear"` | `"keep"` | Visual behavior on exit: keep the rendered UI (`"keep"`), clear the UI and print the full directory listing regardless of `max_rows` (`"list"`), or erase the whole UI cleanly (`"clear"`) |
 | `show_hidden` | `all`, `hidden` | `true` \| `false` | `false` | Show or hide dotfiles (hidden files and folders) |
 | `long` | | `true` \| `false` | `false` | Enable permissions, ownership, time, and size columns together |
 | `show_permissions` | `permissions` | `true` \| `false` | `false` | Show or hide the Unix permissions column |
@@ -82,7 +82,7 @@ Default built-in `[open]` rules:
 # $HOME/.config/lsi/config.toml
 show_borders = true
 show_footer = true
-list_on_exit = false
+on_exit = "keep"
 show_hidden = false
 long = false
 show_permissions = false

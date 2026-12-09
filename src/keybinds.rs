@@ -226,6 +226,7 @@ pub enum NormalAction {
     Cancel,
     ToggleHelp,
     QuitCd,
+    ExitList,
     Quit,
 }
 
@@ -296,6 +297,7 @@ pub struct Keybinds {
     pub toggle_help: Vec<KeyCombo>,
     pub close_help: Vec<KeyCombo>,
     pub quit_cd: Vec<KeyCombo>,
+    pub exit_list: Vec<KeyCombo>,
     pub quit: Vec<KeyCombo>,
 }
 
@@ -360,6 +362,7 @@ impl Default for Keybinds {
             toggle_help: parse_defaults(&["?"]),
             close_help: parse_defaults(&["Esc", "Enter"]),
             quit_cd: parse_defaults(&["q"]),
+            exit_list: parse_defaults(&["Ctrl+l"]),
             quit: parse_defaults(&["Q", "Ctrl+c"]),
         }
     }
@@ -433,6 +436,7 @@ struct KeybindsConfig {
     toggle_help: Option<KeySpecList>,
     close_help: Option<KeySpecList>,
     quit_cd: Option<KeySpecList>,
+    exit_list: Option<KeySpecList>,
     quit: Option<KeySpecList>,
 }
 
@@ -534,6 +538,7 @@ impl Keybinds {
             resolve_field(cfg.toggle_help, defaults.toggle_help)?;
         let (close_help, _) = resolve_field(cfg.close_help, defaults.close_help)?;
         let (mut quit_cd, o_quit_cd) = resolve_field(cfg.quit_cd, defaults.quit_cd)?;
+        let (mut exit_list, o_exit_list) = resolve_field(cfg.exit_list, defaults.exit_list)?;
         let (mut quit, o_quit) = resolve_field(cfg.quit, defaults.quit)?;
 
         // Strip overridden keys from untouched defaults separately per input mode so
@@ -582,6 +587,7 @@ impl Keybinds {
             (&mut cancel, o_cancel),
             (&mut toggle_help, o_toggle_help),
             (&mut quit_cd, o_quit_cd),
+            (&mut exit_list, o_exit_list),
             (&mut quit, o_quit),
         ]);
 
@@ -660,6 +666,7 @@ impl Keybinds {
             toggle_help,
             close_help,
             quit_cd,
+            exit_list,
             quit,
         })
     }
@@ -711,9 +718,10 @@ impl Keybinds {
             .unwrap_or_else(|| "-".to_string())
     }
 
-    fn normal_bindings(&self) -> [(&[KeyCombo], NormalAction); 44] {
+    fn normal_bindings(&self) -> [(&[KeyCombo], NormalAction); 45] {
         [
             (&self.quit_cd, NormalAction::QuitCd),
+            (&self.exit_list, NormalAction::ExitList),
             (&self.quit, NormalAction::Quit),
             (&self.move_down, NormalAction::MoveDown),
             (&self.move_up, NormalAction::MoveUp),
@@ -991,6 +999,7 @@ cancel = "Esc"
 toggle_help = "?"
 close_help = ["Esc", "Enter"]
 quit_cd = "q"
+exit_list = "Ctrl+l"
 quit = ["Q", "Ctrl+c"]
 "#;
 
@@ -999,6 +1008,11 @@ quit = ["Q", "Ctrl+c"]
         assert_eq!(
             Keybinds::default().resolve_normal(KeyEvent::from(KeyCode::Char('Y'))),
             Some(NormalAction::CopyPath)
+        );
+        assert_eq!(
+            Keybinds::default()
+                .resolve_normal(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL)),
+            Some(NormalAction::ExitList)
         );
     }
 }

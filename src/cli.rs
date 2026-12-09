@@ -103,11 +103,11 @@ pub struct Args {
     #[arg(long = "no-footer", overrides_with = "footer")]
     pub no_footer: bool,
 
-    /// Clear the interface and list the full directory contents on exit (ignores --max-rows)
+    /// Clear the interface and list the full directory contents on exit (overrides on_exit in config.toml)
     #[arg(long = "list-on-exit", overrides_with = "no_list_on_exit")]
     pub list_on_exit: bool,
 
-    /// Keep the interactive interface as-is on exit
+    /// Keep the interactive interface as-is on exit (overrides on_exit in config.toml)
     #[arg(long = "no-list-on-exit", overrides_with = "list_on_exit")]
     pub no_list_on_exit: bool,
 
@@ -202,12 +202,12 @@ impl Args {
         }
     }
 
-    /// Explicit CLI override for list-on-exit mode, if provided.
-    pub const fn list_on_exit_override(&self) -> Option<bool> {
+    /// Explicit CLI override for exit visual behavior (`--list-on-exit` / `--no-list-on-exit`), if provided.
+    pub const fn on_exit_override(&self) -> Option<crate::config::ExitBehavior> {
         if self.no_list_on_exit {
-            Some(false)
+            Some(crate::config::ExitBehavior::Keep)
         } else if self.list_on_exit {
-            Some(true)
+            Some(crate::config::ExitBehavior::List)
         } else {
             None
         }
@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(args.show_icons_override(), None);
         assert_eq!(args.show_borders_override(), None);
         assert_eq!(args.show_footer_override(), None);
-        assert_eq!(args.list_on_exit_override(), None);
+        assert_eq!(args.on_exit_override(), None);
         assert_eq!(args.theme, None);
         assert_eq!(args.sort, None);
         assert!(!args.reverse);
@@ -281,7 +281,10 @@ mod tests {
         assert_eq!(args.show_icons_override(), Some(false));
         assert_eq!(args.show_borders_override(), Some(false));
         assert_eq!(args.show_footer_override(), Some(false));
-        assert_eq!(args.list_on_exit_override(), Some(true));
+        assert_eq!(
+            args.on_exit_override(),
+            Some(crate::config::ExitBehavior::List)
+        );
         assert_eq!(args.theme, Some("catppuccin".to_string()));
         assert_eq!(args.sort, Some(SortField::Size));
         assert!(args.reverse);
@@ -344,7 +347,10 @@ mod tests {
         assert_eq!(toggle_args.show_footer_override(), Some(true));
         assert_eq!(toggle_args.show_icons_override(), Some(true));
         assert_eq!(toggle_args.dirs_first_override(), Some(true));
-        assert_eq!(toggle_args.list_on_exit_override(), Some(false));
+        assert_eq!(
+            toggle_args.on_exit_override(),
+            Some(crate::config::ExitBehavior::Keep)
+        );
         assert_eq!(toggle_args.cwd_file, None);
 
         let cwd_args =

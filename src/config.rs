@@ -18,6 +18,19 @@ use crate::preview::{load_custom_syntax_theme, parse_embedded_syntax_theme};
 use crate::preview::{ImageProtocol, SyntaxThemeSelection};
 use crate::theme::{Theme, ThemeName};
 
+/// Visual exit behavior when quitting the interactive TUI.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExitBehavior {
+    /// Keep the rendered interactive TUI viewport in terminal scrollback (default).
+    #[default]
+    Keep,
+    /// Clear the interactive TUI and print the full directory listing to stdout.
+    List,
+    /// Completely erase the interactive TUI viewport and print nothing.
+    Clear,
+}
+
 /// User configuration loaded from `$HOME/.config/lsi/config.toml`.
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default)]
@@ -26,7 +39,7 @@ pub struct ConfigFile {
     pub show_borders: Option<bool>,
     #[serde(alias = "footer")]
     pub show_footer: Option<bool>,
-    pub list_on_exit: Option<bool>,
+    pub on_exit: Option<ExitBehavior>,
     #[serde(alias = "all", alias = "hidden")]
     pub show_hidden: Option<bool>,
     pub long: Option<bool>,
@@ -376,7 +389,7 @@ mod tests {
             r#"
 show_borders = false
 show_footer = false
-list_on_exit = true
+on_exit = "list"
 show_hidden = true
 show_permissions = true
 show_ownership = true
@@ -424,7 +437,7 @@ quit_cd = ["q", "Ctrl+w"]
         assert!(loaded.warning.is_none());
         assert_eq!(loaded.config.show_borders, Some(false));
         assert_eq!(loaded.config.show_footer, Some(false));
-        assert_eq!(loaded.config.list_on_exit, Some(true));
+        assert_eq!(loaded.config.on_exit, Some(ExitBehavior::List));
         assert_eq!(loaded.config.show_hidden, Some(true));
         assert_eq!(loaded.config.show_permissions, Some(true));
         assert_eq!(loaded.config.show_ownership, Some(true));
@@ -526,6 +539,35 @@ quit_cd = ["q", "Ctrl+w"]
         match load_named_theme(&dir.join("themes"), "../escape") {
             ThemeLoadOutcome::Invalid { error } => assert!(error.contains("Invalid theme name")),
             other => panic!("expected path traversal rejection, got {other:?}"),
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_on_exit_variants_and_warns_on_invalid_values() {
+        let dir = make_temp_config_dir("on-exit");
+
+        for (raw, expected) in [
+            ("on_exit = \"keep\"\n", Some(ExitBehavior::Keep)),
+            ("on_exit = \"list\"\n", Some(ExitBehavior::List)),
+            ("on_exit = \"clear\"\n", Some(ExitBehavior::Clear)),
+            ("", None),
+        ] {
+            fs::write(dir.join("config.toml"), raw).unwrap();
+            let loaded = load_from_dir(&dir);
+            assert!(loaded.warning.is_none(), "unexpected warning for {raw:?}");
+            assert_eq!(loaded.config.on_exit, expected);
+        }
+
+        for bad in ["on_exit = true\n", "on_exit = \"unknown\"\n"] {
+            fs::write(dir.join("config.toml"), bad).unwrap();
+            let loaded = load_from_dir(&dir);
+            assert!(
+                loaded.warning.as_deref().is_some_and(|w| w.contains("config.toml")),
+                "expected config warning for {bad:?}"
+            );
+            assert_eq!(loaded.config.on_exit, None);
         }
 
         let _ = fs::remove_dir_all(&dir);

@@ -105,6 +105,7 @@ Create `$HOME/.config/lsi/keybinds.toml` and override only the actions you want 
 | `toggle_help` | `?` | Normal / Help | Toggle help modal |
 | `close_help` | `Esc` / `Enter` | Help | Close help modal |
 | `quit_cd` | `q` | Normal / Help | Exit `lsi` and write `current_dir` to `--cwd-file` (for shell `cd`) |
+| `exit_list` | `Ctrl+l` | Normal / Help | Quit, write `current_dir` to `--cwd-file` (`cd`), and clear the UI to list directory contents regardless of `on_exit` |
 | `quit` | `Q` / `Ctrl+c` | Normal / Help (modified/special keys in all modes) | Exit `lsi` without changing directory |
 
 ## Full Example (`keybinds.toml`)
@@ -176,5 +177,6 @@ cancel = "Esc"
 toggle_help = "?"
 close_help = ["Esc", "Enter"]
 quit_cd = "q"
+exit_list = "Ctrl+l"
 quit = ["Q", "Ctrl+c"]
 ```
