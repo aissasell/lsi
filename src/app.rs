@@ -1296,6 +1296,12 @@ impl App {
                     self.refresh_visible_entries(None);
                     self.status_message = Some("Filter cleared".to_string());
                     AppAction::None
+                } else if let Some(clip) = self.clipboard.take() {
+                    self.status_message = Some(match clip.mode {
+                        ClipboardMode::Copy => "Yank cancelled".to_string(),
+                        ClipboardMode::Cut => "Cut cancelled".to_string(),
+                    });
+                    AppAction::None
                 } else {
                     self.quit_action(false)
                 }
@@ -2643,6 +2649,73 @@ theme = "catppuccin-mocha-mauve"
                 exit_behavior: ExitBehavior::Keep,
             }
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn esc_cancels_yank_and_cut_after_selection_and_filter() {
+        let root = make_test_tree();
+        let args = Args::try_parse_from(["lsi", root.to_str().unwrap()]).unwrap();
+        let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
+
+        // 1. Yank item, then activate filter and multi-select: Esc clears selection -> filter -> yank -> quit
+        app.handle_key(KeyEvent::from(KeyCode::Char('y')));
+        assert_eq!(app.clipboard.as_ref().unwrap().mode, ClipboardMode::Copy);
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('/')));
+        app.handle_key(KeyEvent::from(KeyCode::Char('d')));
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        app.handle_key(KeyEvent::from(KeyCode::Char(' ')));
+        assert_eq!(app.selected_paths.len(), 1);
+        assert_eq!(app.search_query, "d");
+        assert!(app.clipboard.is_some());
+
+        // Esc 1: clears selection only
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            AppAction::None
+        );
+        assert!(app.selected_paths.is_empty());
+        assert_eq!(app.search_query, "d");
+        assert!(app.clipboard.is_some());
+        assert_eq!(app.status_message.as_deref(), Some("Selection cleared"));
+
+        // Esc 2: clears search filter only
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            AppAction::None
+        );
+        assert!(app.search_query.is_empty());
+        assert!(app.clipboard.is_some());
+        assert_eq!(app.status_message.as_deref(), Some("Filter cleared"));
+
+        // Esc 3: cancels yank without quitting
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            AppAction::None
+        );
+        assert!(app.clipboard.is_none());
+        assert_eq!(app.status_message.as_deref(), Some("Yank cancelled"));
+
+        // Esc 4: quits without cd once selection, filter, and clipboard are clear
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            AppAction::Quit {
+                change_dir: false,
+                exit_behavior: ExitBehavior::Keep,
+            }
+        );
+
+        // 2. Cut item, then press Esc -> clears cut clipboard without quitting
+        app.handle_key(KeyEvent::from(KeyCode::Char('x')));
+        assert_eq!(app.clipboard.as_ref().unwrap().mode, ClipboardMode::Cut);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            AppAction::None
+        );
+        assert!(app.clipboard.is_none());
+        assert_eq!(app.status_message.as_deref(), Some("Cut cancelled"));
 
         let _ = fs::remove_dir_all(&root);
     }

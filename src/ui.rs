@@ -1274,7 +1274,7 @@ fn render_help_modal(frame: &mut Frame, theme: &Theme, kb: &Keybinds, area: Rect
         (Keybinds::format_short(&kb.search), "Live filter entries"),
         (
             Keybinds::format_short(&kb.cancel),
-            "Cancel selection / clear filter / quit",
+            "Clear selection / filter / yank-cut / quit",
         ),
         (
             Keybinds::format_short(&kb.quit_cd),

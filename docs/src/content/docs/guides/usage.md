@@ -48,7 +48,7 @@ All launch flags can also be toggled live while browsing:
 ## File Manipulation & Multi-Selection
 
 - **Multi-select (`Space`)**: Press `Space` to mark or unmark the highlighted file or folder and advance down one row (`●` marks selected items). Press `Esc` to clear the selection.
-- **Copy (`y`), Cut (`x`), and Paste (`p`)**: Yank or cut the multi-selected items (or the currently highlighted item if none are marked), navigate to a target folder, and press `p` to paste. Name collisions automatically receive `_copy` / `_copy_2` suffixes.
+- **Copy (`y`), Cut (`x`), and Paste (`p`)**: Yank or cut the multi-selected items (or the currently highlighted item if none are marked), navigate to a target folder, and press `p` to paste (press `Esc` to cancel pending yanked/cut items). Name collisions automatically receive `_copy` / `_copy_2` suffixes.
 - **Copy path (`Y`)**: Copy the full path(s) of the selected item(s) (newline-separated when multi-selected, or the current directory when empty) to the system clipboard and display a temporary `✓ path copied` notification next to the item name (customizable via `message_success` and `message_alert` in `themes/*.toml`).
 - **Trash (`Delete`)**: Moves selected items to your FreeDesktop.org Trash bin (`$XDG_DATA_HOME/Trash` or `$HOME/.local/share/Trash`, falling back to `%LOCALAPPDATA%\lsi\Trash` or `%USERPROFILE%\.local\share\Trash` on Windows) with `.trashinfo` metadata.
 - **Permanent Delete (`Shift+Delete`)**: Prompts with `(y/N)` in the footer before permanently deleting files or directory trees (symlinks are unlinked without deleting their target).

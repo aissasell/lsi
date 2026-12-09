@@ -5,6 +5,12 @@ All notable changes to `lsi` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Cancel yank/cut via `Esc` (`src/app.rs`, `src/ui.rs`)**: Pressing `Esc` in Normal mode now clears pending copy (`y`) or cut (`x`) clipboard items (`"Yank cancelled"` / `"Cut cancelled"`) after clearing multi-selection and active search filters, before exiting.
+
 ## [1.7.0] - 2026-12-09
 
 ### Added

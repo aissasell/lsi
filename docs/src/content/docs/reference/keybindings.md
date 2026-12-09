@@ -101,7 +101,7 @@ Create `$HOME/.config/lsi/keybinds.toml` and override only the actions you want 
 | `search_confirm` | `Enter` | Search | Lock current filter and return to normal navigation |
 | `—` | `Backspace` | Search | Delete last character of filter query |
 | `search_cancel` | `Esc` | Search | Clear search filter and return to normal navigation |
-| `cancel` | `Esc` | Normal | Cancel multi-selection (if active), clear active filter (if non-empty), or exit without changing directory |
+| `cancel` | `Esc` | Normal | Clear multi-selection (if active), active filter (if non-empty), or pending yank/cut clipboard, or exit without changing directory |
 | `toggle_help` | `?` | Normal / Help | Toggle help modal |
 | `close_help` | `Esc` / `Enter` | Help | Close help modal |
 | `quit_cd` | `q` | Normal / Help | Exit `lsi` and write `current_dir` to `--cwd-file` (for shell `cd`) |

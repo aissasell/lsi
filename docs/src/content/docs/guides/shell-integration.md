@@ -12,7 +12,7 @@ Because child processes cannot directly modify their parent shell's working dire
 | `q` | Exits `lsi` (following `on_exit`) and writes `current_dir` to `--cwd-file` so the shell wrapper executes `cd`. |
 | `Ctrl+l` | Exits `lsi`, writes `current_dir` to `--cwd-file` (`cd`), and prints the directory listing regardless of `on_exit`. |
 | `Q` | Exits `lsi` **without** writing `--cwd-file` (keeps your original shell directory). |
-| `Esc` | Clears an active search filter if one is applied; otherwise exits **without** writing `--cwd-file`. |
+| `Esc` | Clears multi-selection, active search filter, or pending yank/cut clipboard in order; otherwise exits **without** writing `--cwd-file`. |
 | `Ctrl+c` | Exits `lsi` **without** writing `--cwd-file`. |
 
 :::tip

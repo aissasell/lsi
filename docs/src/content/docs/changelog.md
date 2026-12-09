@@ -5,6 +5,12 @@ description: Release history and notable changes for lsi.
 
 All notable changes to `lsi` are documented on this page.
 
+## [Unreleased]
+
+### Added
+
+- **Cancel yank/cut via `Esc` (`src/app.rs`, `src/ui.rs`)**: Pressing `Esc` in Normal mode now clears pending copy (`y`) or cut (`x`) clipboard items (`"Yank cancelled"` / `"Cut cancelled"`) after clearing multi-selection and active search filters, before exiting.
+
 ## [1.7.0] — 2026-12-09
 
 ### Added
