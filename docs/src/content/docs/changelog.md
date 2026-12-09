@@ -5,7 +5,7 @@ description: Release history and notable changes for lsi.
 
 All notable changes to `lsi` are documented on this page.
 
-## [Unreleased]
+## [1.7.0] — 2026-12-09
 
 ### Added
 
@@ -13,7 +13,7 @@ All notable changes to `lsi` are documented on this page.
 
 ### Changed
 
-- **Three-state `on_exit` config option (`src/config.rs`, `src/cli.rs`, `src/app.rs`, `src/main.rs`)**: Replaced the boolean `list_on_exit` key in `config.toml` with `on_exit = "keep" | "list" | "clear"` (default `"keep"`, without a `list_on_exit` config alias). `"clear"` erases the entire inline viewport cleanly on exit without printing a listing, while `--list-on-exit` (`list`) and `--no-list-on-exit` (`keep`) CLI overrides remain supported.
+- **Three-state `on_exit` config option (`src/config.rs`, `src/cli.rs`, `src/app.rs`, `src/main.rs`)**: Replaced the boolean `list_on_exit` key in `config.toml` with `on_exit = "keep" | "list" | "clear"` (default `"keep"`). `"clear"` erases the entire inline viewport cleanly on exit without printing a listing, while `--list-on-exit` (`list`) and `--no-list-on-exit` (`keep`) CLI overrides remain supported.
 
 ## [1.6.1] — 2026-12-08
 

@@ -5,7 +5,7 @@ All notable changes to `lsi` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.7.0] - 2026-12-09
 
 ### Added
 
@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Three-state `on_exit` config option (`src/config.rs`, `src/cli.rs`, `src/app.rs`, `src/main.rs`)**: Replaced the boolean `list_on_exit` key in `config.toml` with `on_exit = "keep" | "list" | "clear"` (default `"keep"`, without a `list_on_exit` config alias). `"clear"` erases the entire inline viewport cleanly on exit without printing a listing, while `--list-on-exit` (`list`) and `--no-list-on-exit` (`keep`) CLI overrides remain supported.
+- **Three-state `on_exit` config option (`src/config.rs`, `src/cli.rs`, `src/app.rs`, `src/main.rs`)**: Replaced the boolean `list_on_exit` key in `config.toml` with `on_exit = "keep" | "list" | "clear"` (default `"keep"`). `"clear"` erases the entire inline viewport cleanly on exit without printing a listing, while `--list-on-exit` (`list`) and `--no-list-on-exit` (`keep`) CLI overrides remain supported.
 
 ## [1.6.1] - 2026-12-08
 
@@ -147,6 +147,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`eza`-inspired columns & Nerd Fonts**: Colorized Unix permissions (`-p`), human-readable sizes (`-s` / `--no-size`), UID/GID-resolved owner and group (`-o`), modification timestamps (`-t`), hidden file toggling (`-a`), and Nerd Font icons for folders, filenames, and extensions (`--no-icons`).
 - **Navigation, preview & filtering**: Directory tree traversal (`h`/`j`/`k`/`l`, arrow keys, mouse scroll), back/forward navigation history (`-` / `+`), side-by-side preview pane (`v` / `Tab`), live `/` substring filtering, sorting (`--sort`, `-r`, `--no-dirs-first`), help modal (`?`), and 7 built-in color themes (`eza-dark`, `catppuccin`, `dracula`, `nord`, `gruvbox`, `tokyo-night`, `solarized-light`).
 
+[1.7.0]: https://github.com/aissasell/lsi/compare/1.6.1...1.7.0
 [1.6.1]: https://github.com/aissasell/lsi/compare/1.6.0...1.6.1
 [1.6.0]: https://github.com/aissasell/lsi/compare/1.5.0...1.6.0
 [1.5.0]: https://github.com/aissasell/lsi/compare/1.4.2...1.5.0
