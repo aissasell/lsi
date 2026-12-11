@@ -10,7 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Built-in self-updater & update-aware `--version` (`src/updater.rs`, `src/cli.rs`, `src/main.rs`)**: Added `lsi --update` with runtime install-method detection (`dnf`, `apt`, `pacman`, Homebrew, Nix, Cargo, local source build, standalone), pure-Rust SHA-256 verification against release checksums, and atomic binary replacement for standalone installs (printing native package-manager commands instead of overwriting managed files). Updated `lsi --version` (`-V`) to print the current version and notify when a newer release is available.
-- **Smart OS-detecting installer (`docs/public/install.sh`)**: Added a unified installer script (hosted at `https://aissasell.github.io/lsi/install.sh`) that automatically enables Copr (`dnf install lsi`) on Fedora and configures APT (`apt-get install lsi`) on Debian/Ubuntu for native OS package updates, falling back to the standalone `cargo-dist` binary installer elsewhere (or when `--standalone` is passed).
 
 ## [1.7.1] - 2026-12-09
 

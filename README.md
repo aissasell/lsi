@@ -30,13 +30,13 @@
 
 ## Installation
 
-**Linux & macOS (Auto-detecting installer):**
+**Linux & macOS (Shell):**
 
 ```sh
 curl -fsSL https://aissasell.github.io/lsi/install.sh | sh
 ```
 
-*(Automatically configures Copr on Fedora and APT on Debian/Ubuntu for native `dnf` / `apt` updates, or falls back to the standalone binary in `~/.local/bin` on macOS, other distros, non-root environments, or when run with `sh -s -- --standalone`.)*
+_(Automatically configures Copr on Fedora and APT on Debian/Ubuntu for native `dnf` / `apt` updates, or falls back to the standalone binary in `~/.local/bin` on macOS, other distros, non-root environments, or when run with `sh -s -- --standalone`.)_
 
 **Windows (PowerShell):**
 
