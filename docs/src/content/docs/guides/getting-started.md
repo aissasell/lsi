@@ -15,9 +15,17 @@ When you exit, your terminal scrollback remains intact—and with [Shell Integra
 
 ## Installation
 
-### Prebuilt Binaries
+### Linux & macOS (Recommended)
 
-**Linux & macOS (Shell):**
+```sh
+curl -fsSL https://aissasell.github.io/lsi/install.sh | sh
+```
+
+On standard Fedora and Debian/Ubuntu systems (with `sudo`), this configures the Copr (`dnf`) or APT (`apt`) repository automatically so `lsi` updates alongside your OS packages. On macOS, other Linux distributions, non-root shells, or when forcing standalone mode (`curl -fsSL https://aissasell.github.io/lsi/install.sh | sh -s -- --standalone`), it installs the prebuilt standalone binary into `~/.local/bin`.
+
+### Prebuilt Standalone Binaries
+
+**Linux & macOS (Standalone Shell):**
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/aissasell/lsi/releases/latest/download/lsi-installer.sh | sh
@@ -92,6 +100,22 @@ lsi --theme catppuccin --sort modified --reverse ~/Projects
 ```
 
 Passing a file path (for example `lsi src/main.rs`) opens `lsi` in that file's parent directory with the file pre-selected.
+
+## Updating `lsi`
+
+Check your installed version and whether a newer GitHub release is available:
+
+```sh
+lsi --version
+```
+
+Update `lsi` in place (for standalone/script installations, with SHA-256 checksum verification):
+
+```sh
+lsi --update
+```
+
+If `lsi` is managed by a package manager (`dnf`, `apt`, `pacman`, Homebrew, Nix) or installed via Cargo / a local source build, `lsi --update` refuses to overwrite managed files and prints the exact update command for your environment (`sudo dnf upgrade lsi`, `sudo apt update && sudo apt upgrade lsi`, `brew upgrade lsi`, etc.).
 
 ## Next Steps
 

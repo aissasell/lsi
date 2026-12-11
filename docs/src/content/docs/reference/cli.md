@@ -47,4 +47,5 @@ Options resolve in the following priority order (highest to lowest):
 | `-n, --max-rows <MAX_ROWS>` | `--height` | `20` | Maximum number of inline terminal rows to use (clamped to `>= 3`) |
 | `--cwd-file <PATH>` | | none | Write the final working directory to `<PATH>` when exiting with `q` |
 | `-h, --help` | | | Print help |
-| `-V, --version` | | | Print version |
+| `-V, --version` | | | Print version and check whether a newer release is available |
+| `--update` | | `false` | Update standalone installs cleanly to the latest release (with SHA-256 verification), or print native package-manager instructions |

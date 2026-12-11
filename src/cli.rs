@@ -44,7 +44,6 @@ impl SortField {
 #[derive(Debug, Clone, Parser)]
 #[command(
     name = "lsi",
-    version,
     about = "Interactive eza-like terminal file explorer with Nerd Fonts and themes"
 )]
 pub struct Args {
@@ -142,6 +141,14 @@ pub struct Args {
     /// Write the final working directory to this file when exiting with 'q' (for shell integration)
     #[arg(long = "cwd-file", value_name = "PATH")]
     pub cwd_file: Option<PathBuf>,
+
+    /// Print version and check whether a newer release is available
+    #[arg(short = 'V', long = "version")]
+    pub version: bool,
+
+    /// Update lsi to the latest release (or show package manager instructions if managed externally)
+    #[arg(long = "update")]
+    pub update: bool,
 }
 
 impl Args {
@@ -248,6 +255,8 @@ mod tests {
         assert_eq!(args.dirs_first_override(), None);
         assert!(!args.preview);
         assert_eq!(args.max_rows, None);
+        assert!(!args.version);
+        assert!(!args.update);
     }
 
     #[test]
@@ -356,5 +365,16 @@ mod tests {
         let cwd_args =
             Args::try_parse_from(["lsi", "--cwd-file", "/tmp/lsi-cwd"]).expect("--cwd-file parses");
         assert_eq!(cwd_args.cwd_file, Some(PathBuf::from("/tmp/lsi-cwd")));
+
+        let short_ver = Args::try_parse_from(["lsi", "-V"]).expect("-V parses");
+        assert!(short_ver.version);
+        assert!(!short_ver.update);
+
+        let long_ver = Args::try_parse_from(["lsi", "--version"]).expect("--version parses");
+        assert!(long_ver.version);
+
+        let update_args = Args::try_parse_from(["lsi", "--update"]).expect("--update parses");
+        assert!(update_args.update);
+        assert!(!update_args.version);
     }
 }

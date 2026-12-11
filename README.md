@@ -30,11 +30,13 @@
 
 ## Installation
 
-**Linux & macOS (Shell):**
+**Linux & macOS (Auto-detecting installer):**
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/aissasell/lsi/releases/latest/download/lsi-installer.sh | sh
+curl -fsSL https://aissasell.github.io/lsi/install.sh | sh
 ```
+
+*(Automatically configures Copr on Fedora and APT on Debian/Ubuntu for native `dnf` / `apt` updates, or falls back to the standalone binary in `~/.local/bin` on macOS, other distros, non-root environments, or when run with `sh -s -- --standalone`.)*
 
 **Windows (PowerShell):**
 
@@ -74,7 +76,7 @@ lsi -la                # show hidden files and full metadata
 lsi -l --preview -n 25 # open with the preview pane, max 25 rows
 ```
 
-Press `?` inside `lsi` to view active keybindings, or run `lsi --help` for CLI flags.
+Press `?` inside `lsi` to view active keybindings, run `lsi --help` for CLI flags, `lsi --version` (`-V`) to check for newer releases, or `lsi --update` to self-update standalone installs cleanly.
 
 ## Documentation
 

@@ -11,6 +11,7 @@ mod preview;
 mod term_cwd;
 mod theme;
 mod ui;
+mod updater;
 mod video_preview;
 
 use std::io::{self, Write};
@@ -49,6 +50,12 @@ type InlineTerminal = Terminal<CrosstermBackend<io::Stdout>>;
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    if args.version {
+        return updater::run_version();
+    }
+    if args.update {
+        return updater::run_update();
+    }
     let cwd_file = args.cwd_file.clone();
     let initial_cwd = std::env::current_dir().ok();
     let mut app = App::new(args)?;
