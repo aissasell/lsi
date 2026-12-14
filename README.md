@@ -93,4 +93,4 @@ Full guides and references are available at **[aissasell.github.io/lsi](https://
 
 ## License
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the [MIT License](LICENSE). Support this project [Buymeacoffee](https://buymeacoffee.com/coffeeandlaptop)
