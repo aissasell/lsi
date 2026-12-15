@@ -22,17 +22,32 @@ If `config.toml` contains a syntax or type error, `lsi` falls back to defaults.
 | `show_size` | `size` | `true` \| `false` | `true` | Show or hide the file size column |
 | `show_icons` | `icons` | `true` \| `false` | `true` | Show or hide Nerd Font icons |
 | `show_preview` | `preview` | `true` \| `false` | `false` | Open with the side-by-side preview pane enabled |
+| `show_metadata` | | `true` \| `false` | `false` | Open with the side-by-side metadata pane enabled (`--metadata` overrides `--preview`) |
 | `syntax_highlight` | | `true` \| `false` | `true` | Enable pure-Rust `syntect` syntax highlighting in text previews |
 | `syntax_theme` | | `"auto"` \| built-in `two-face` theme name \| `<name>` matching `$HOME/.config/lsi/themes/<name>.tmTheme` | `"auto"` | Colorscheme for text syntax highlighting (`"auto"` pairs with the active UI theme; custom `.tmTheme` files override built-ins of the same name) |
 | `image_preview` | | `true` \| `false` | `true` | Decode & render raster images (`png`, `jpeg`, `gif`, `webp`, `bmp`, `ico`) in the preview pane |
 | `video_preview` | | `true` \| `false` | `true` | Preview cached or CLI-extracted (`ffmpegthumbnailer` / `ffmpeg`) video thumbnails with `ffprobe` metadata fallback |
 | `image_protocol` | | `"auto"` \| `"kitty"` \| `"sixel"` \| `"iterm2"` \| `"halfblocks"` \| `"off"` (`"none"`) | `"auto"` | Preferred terminal graphics protocol for image previews |
 | `preview_max_file_mb` | | integer (`>= 1`) | `20` | Maximum image file size (MiB) before skipping decode |
+| `metadata_max_file_mb` | | integer (`>= 1`) | `preview_max_file_mb` (`20`) | Maximum file size (MiB) for PDF/document inspection in the metadata pane |
 | `dirs_first` | | `true` \| `false` | `true` | Group directories before files when sorting |
 | `reverse` | `sort_reverse` | `true` \| `false` | `false` | Reverse sort order |
 | `sort` | `sort_field` | `"name"` \| `"size"` \| `"modified"` \| `"extension"` \| `"ext"` \| `"type"` | `"name"` | Field used to sort entries |
 | `theme` | | `"eza-dark"` \| `"catppuccin"` \| `"dracula"` \| `"nord"` \| `"gruvbox"` \| `"tokyo-night"` \| `"solarized-light"` \| any `<name>` matching `$HOME/.config/lsi/themes/<name>.toml` | `"eza-dark"` | Initial color theme (falls back to `"eza-dark"` if missing; built-in names ignore files in `themes/`) |
 | `max_rows` | `height` | integer (`>= 3`) | `20` | Maximum inline terminal rows used by the UI |
+
+## Metadata Pane (`[metadata]`)
+
+Enable or disable individual fields displayed in the type-aware metadata pane (`m` / `--metadata`). Disabled fields never perform extra syscalls, header reads, or container parsing.
+
+- **`[metadata]`**: `type` (`true`), `size` (`true`), `permissions` (`true`), `owner` (`true`), `modified` (`true`), `octal_permissions` (`false`, Unix only), `created` (`false`), `accessed` (`false`), `inode` (`false`, Unix only), `hard_links` (`false`, Unix only), `full_path` (`false`)
+- **`[metadata.directory]`**: `item_count` (`true`)
+- **`[metadata.symlink]`**: `target` (`true`), `target_status` (`true`)
+- **`[metadata.text]`**: `line_count` (`true`), `line_endings` (`true`, scanned up to 256 KiB)
+- **`[metadata.image]`**: `dimensions` (`true`), `format` (`true`), `aspect_ratio` (`false`), `color_space` (`true`), `bit_depth` (`true`), `compression` (`false`), `chroma_subsampling` (`false`), `exif_camera` (`false`), `exif_date_taken` (`false`), `exif_exposure` (`false`), `exif_orientation` (`false`)
+- **`[metadata.pdf]`**: `author` (`true`), `title` (`true`), `subject` (`true`), `keywords` (`true`), `creator` (`true`), `producer` (`false`), `version` (`true`), `page_count` (`true`), `security` (`true`), `source` (`false`, Info Dictionary vs XMP origin)
+- **`[metadata.document]`**: `title` (`true`), `author` (`true`), `subject` (`true`), `keywords` (`true`), `creator` (`true`), `page_count` (`true`), `word_count` (`true`), `security` (`true`) — supports `.docx`, `.odt`, and `.doc`
+- **`[metadata.video]`**: `duration` (`true`), `resolution` (`true`), `codec` (`true`), `frame_rate` (`false`), `bitrate` (`false`) — uses `ffprobe` when available
 
 ## Custom Openers (`[opener]` and `[open]`)
 
@@ -91,12 +106,14 @@ show_time = false
 show_size = true
 show_icons = true
 show_preview = false
+show_metadata = false
 syntax_highlight = true
 # syntax_theme = "auto"
 image_preview = true
 video_preview = true
 image_protocol = "auto"
 preview_max_file_mb = 20
+# metadata_max_file_mb = 20
 dirs_first = true
 reverse = false
 sort = "name"

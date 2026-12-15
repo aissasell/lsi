@@ -131,8 +131,12 @@ pub struct Args {
     pub no_dirs_first: bool,
 
     /// Start with the side-by-side preview pane open
-    #[arg(long = "preview")]
+    #[arg(long = "preview", overrides_with = "metadata")]
     pub preview: bool,
+
+    /// Start with the side-by-side metadata pane open
+    #[arg(long = "metadata", overrides_with = "preview")]
+    pub metadata: bool,
 
     /// Maximum number of inline terminal rows to use (dynamically sizes up to N rows; default 20)
     #[arg(short = 'n', long = "max-rows", visible_alias = "height")]
@@ -254,6 +258,7 @@ mod tests {
         assert!(!args.reverse);
         assert_eq!(args.dirs_first_override(), None);
         assert!(!args.preview);
+        assert!(!args.metadata);
         assert_eq!(args.max_rows, None);
         assert!(!args.version);
         assert!(!args.update);
@@ -376,5 +381,15 @@ mod tests {
         let update_args = Args::try_parse_from(["lsi", "--update"]).expect("--update parses");
         assert!(update_args.update);
         assert!(!update_args.version);
+
+        let meta_args = Args::try_parse_from(["lsi", "--preview", "--metadata"])
+            .expect("--metadata overrides --preview");
+        assert!(meta_args.metadata);
+        assert!(!meta_args.preview);
+
+        let prev_args = Args::try_parse_from(["lsi", "--metadata", "--preview"])
+            .expect("--preview overrides --metadata");
+        assert!(prev_args.preview);
+        assert!(!prev_args.metadata);
     }
 }

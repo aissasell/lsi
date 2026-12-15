@@ -216,6 +216,7 @@ pub enum NormalAction {
     ToggleBorders,
     ToggleFooter,
     TogglePreview,
+    ToggleMetadata,
     PreviewScrollDown,
     PreviewScrollUp,
     CycleTheme,
@@ -280,6 +281,7 @@ pub struct Keybinds {
     pub toggle_borders: Vec<KeyCombo>,
     pub toggle_footer: Vec<KeyCombo>,
     pub toggle_preview: Vec<KeyCombo>,
+    pub toggle_metadata: Vec<KeyCombo>,
     pub preview_scroll_down: Vec<KeyCombo>,
     pub preview_scroll_up: Vec<KeyCombo>,
 
@@ -347,6 +349,7 @@ impl Default for Keybinds {
             toggle_borders: parse_defaults(&["B"]),
             toggle_footer: parse_defaults(&["F"]),
             toggle_preview: parse_defaults(&["v", "Tab"]),
+            toggle_metadata: parse_defaults(&["m"]),
             preview_scroll_down: parse_defaults(&["J", "Alt+Down"]),
             preview_scroll_up: parse_defaults(&["K", "Alt+Up"]),
 
@@ -421,6 +424,7 @@ struct KeybindsConfig {
     toggle_borders: Option<KeySpecList>,
     toggle_footer: Option<KeySpecList>,
     toggle_preview: Option<KeySpecList>,
+    toggle_metadata: Option<KeySpecList>,
     preview_scroll_down: Option<KeySpecList>,
     preview_scroll_up: Option<KeySpecList>,
 
@@ -515,6 +519,8 @@ impl Keybinds {
             resolve_field(cfg.toggle_footer, defaults.toggle_footer)?;
         let (mut toggle_preview, o_toggle_preview) =
             resolve_field(cfg.toggle_preview, defaults.toggle_preview)?;
+        let (mut toggle_metadata, o_toggle_metadata) =
+            resolve_field(cfg.toggle_metadata, defaults.toggle_metadata)?;
         let (mut preview_scroll_down, o_preview_scroll_down) =
             resolve_field(cfg.preview_scroll_down, defaults.preview_scroll_down)?;
         let (mut preview_scroll_up, o_preview_scroll_up) =
@@ -577,6 +583,7 @@ impl Keybinds {
             (&mut toggle_borders, o_toggle_borders),
             (&mut toggle_footer, o_toggle_footer),
             (&mut toggle_preview, o_toggle_preview),
+            (&mut toggle_metadata, o_toggle_metadata),
             (&mut preview_scroll_down, o_preview_scroll_down),
             (&mut preview_scroll_up, o_preview_scroll_up),
             (&mut cycle_theme, o_cycle_theme),
@@ -653,6 +660,7 @@ impl Keybinds {
             toggle_borders,
             toggle_footer,
             toggle_preview,
+            toggle_metadata,
             preview_scroll_down,
             preview_scroll_up,
             cycle_theme,
@@ -718,7 +726,7 @@ impl Keybinds {
             .unwrap_or_else(|| "-".to_string())
     }
 
-    fn normal_bindings(&self) -> [(&[KeyCombo], NormalAction); 45] {
+    fn normal_bindings(&self) -> [(&[KeyCombo], NormalAction); 46] {
         [
             (&self.quit_cd, NormalAction::QuitCd),
             (&self.exit_list, NormalAction::ExitList),
@@ -760,6 +768,7 @@ impl Keybinds {
             (&self.toggle_reverse_sort, NormalAction::ToggleReverseSort),
             (&self.toggle_dirs_first, NormalAction::ToggleDirsFirst),
             (&self.toggle_preview, NormalAction::TogglePreview),
+            (&self.toggle_metadata, NormalAction::ToggleMetadata),
             (&self.preview_scroll_down, NormalAction::PreviewScrollDown),
             (&self.preview_scroll_up, NormalAction::PreviewScrollUp),
             (&self.search, NormalAction::Search),
@@ -984,6 +993,7 @@ toggle_long = "L"
 toggle_borders = "B"
 toggle_footer = "F"
 toggle_preview = ["v", "Tab"]
+toggle_metadata = "m"
 preview_scroll_down = ["J", "Alt+Down"]
 preview_scroll_up = ["K", "Alt+Up"]
 
@@ -1008,6 +1018,10 @@ quit = ["Q", "Ctrl+c"]
         assert_eq!(
             Keybinds::default().resolve_normal(KeyEvent::from(KeyCode::Char('Y'))),
             Some(NormalAction::CopyPath)
+        );
+        assert_eq!(
+            Keybinds::default().resolve_normal(KeyEvent::from(KeyCode::Char('m'))),
+            Some(NormalAction::ToggleMetadata)
         );
         assert_eq!(
             Keybinds::default()

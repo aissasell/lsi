@@ -12,6 +12,7 @@ use two_face::theme::EmbeddedThemeName;
 
 use crate::cli::SortField;
 use crate::keybinds::Keybinds;
+use crate::metadata::MetadataConfig;
 use crate::openers::{OpenConfig, OpenerSpec, Openers};
 #[cfg(feature = "syntax-highlight")]
 use crate::preview::{load_custom_syntax_theme, parse_embedded_syntax_theme};
@@ -55,12 +56,15 @@ pub struct ConfigFile {
     pub show_icons: Option<bool>,
     #[serde(alias = "preview")]
     pub show_preview: Option<bool>,
+    pub show_metadata: Option<bool>,
     pub syntax_highlight: Option<bool>,
     pub syntax_theme: Option<String>,
     pub image_preview: Option<bool>,
     pub video_preview: Option<bool>,
     pub image_protocol: Option<ImageProtocol>,
     pub preview_max_file_mb: Option<u64>,
+    pub metadata_max_file_mb: Option<u64>,
+    pub metadata: MetadataConfig,
     pub dirs_first: Option<bool>,
     #[serde(alias = "sort_reverse")]
     pub reverse: Option<bool>,

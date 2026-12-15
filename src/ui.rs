@@ -9,10 +9,11 @@ use ratatui::widgets::{Block, BorderType, Borders, Cell, Clear, Paragraph, Row, 
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, ClipboardMode, EntryMessage, InputMode, MessageKind};
+use crate::app::{App, ClipboardMode, EntryMessage, InputMode, MessageKind, SidePane};
 use crate::fs_entry::{format_permissions, format_size, format_time, FileEntry};
 use crate::icons::{get_icon, IconCategory};
 use crate::keybinds::Keybinds;
+use crate::metadata::{MetadataData, MetadataRow};
 use crate::preview::PreviewData;
 use crate::theme::Theme;
 
@@ -83,7 +84,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         (area, None)
     };
 
-    if app.show_preview && area.width >= 60 {
+    if app.side_pane != SidePane::None && area.width >= 60 {
         let body_chunks = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
@@ -100,7 +101,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         };
         app.set_preview_area(inner_w, inner_h);
         render_table(frame, app, &theme, body_chunks[0], show_borders);
-        render_preview(frame, app, &theme, body_chunks[1], show_borders);
+        match app.side_pane {
+            SidePane::Preview => render_preview(frame, app, &theme, body_chunks[1], show_borders),
+            SidePane::Metadata => render_metadata(frame, app, &theme, body_chunks[1], show_borders),
+            SidePane::None => {}
+        }
     } else {
         render_table(frame, app, &theme, body_area, show_borders);
     }
@@ -725,19 +730,32 @@ fn category_color_and_style(
     }
 }
 
-fn render_preview(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, show_borders: bool) {
-    let block = if show_borders {
-        Block::default()
+fn side_pane_block(theme: &Theme, show_borders: bool, title: Option<String>) -> Block<'static> {
+    if show_borders {
+        let mut block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(theme.border))
-            .style(Style::default().bg(theme.bg).fg(theme.fg))
+            .style(Style::default().bg(theme.bg).fg(theme.fg));
+        if let Some(t) = title {
+            block = block.title(Span::styled(
+                t,
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        block
     } else {
         Block::default()
             .borders(Borders::LEFT)
             .border_style(Style::default().fg(theme.border))
             .style(Style::default().bg(theme.bg).fg(theme.fg))
-    };
+    }
+}
+
+fn render_preview(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, show_borders: bool) {
+    let block = side_pane_block(theme, show_borders, None);
 
     #[cfg(feature = "image-preview")]
     if let PreviewData::Image { protocol, .. } = &app.preview_data {
@@ -888,6 +906,73 @@ fn render_preview(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, show_
         .wrap(Wrap { trim: false })
         .scroll((app.preview_scroll, 0));
     frame.render_widget(preview, area);
+}
+
+fn push_metadata_rows(out: &mut Vec<Line<'static>>, rows: &[MetadataRow], theme: &Theme) {
+    let key_width = rows.iter().map(|r| r.label.len()).max().unwrap_or(0);
+    for row in rows {
+        let val_fg = if row.highlight {
+            theme.broken_symlink_fg
+        } else {
+            theme.fg
+        };
+        out.push(Line::from(vec![
+            Span::styled(
+                format!(" {:<width$}  ", row.label, width = key_width),
+                Style::default().fg(theme.muted),
+            ),
+            Span::styled(row.value.clone(), Style::default().fg(val_fg)),
+        ]));
+    }
+}
+
+fn render_metadata(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, show_borders: bool) {
+    let title = app
+        .selected_entry()
+        .map(|e| format!(" Metadata: {} ", e.name))
+        .unwrap_or_else(|| " Metadata ".to_string());
+    let block = side_pane_block(theme, show_borders, Some(title));
+
+    let lines: Vec<Line<'static>> = match &app.metadata_data {
+        MetadataData::Empty => vec![Line::from(Span::styled(
+            "No item selected",
+            Style::default().fg(theme.muted),
+        ))],
+        MetadataData::Loading(rows) => {
+            let mut out = Vec::with_capacity(rows.len() + 2);
+            push_metadata_rows(&mut out, rows, theme);
+            if !rows.is_empty() {
+                out.push(Line::from(""));
+            }
+            out.push(Line::from(Span::styled(
+                " Loading details…",
+                Style::default().fg(theme.muted),
+            )));
+            out
+        }
+        MetadataData::Entries(rows) => {
+            if rows.is_empty() {
+                vec![Line::from(Span::styled(
+                    " (all metadata fields disabled)",
+                    Style::default().fg(theme.muted),
+                ))]
+            } else {
+                let mut out = Vec::with_capacity(rows.len());
+                push_metadata_rows(&mut out, rows, theme);
+                out
+            }
+        }
+        MetadataData::Error(msg) => vec![Line::from(Span::styled(
+            msg.clone(),
+            Style::default().fg(theme.broken_symlink_fg),
+        ))],
+    };
+
+    let pane = Paragraph::new(lines)
+        .block(block)
+        .wrap(Wrap { trim: false })
+        .scroll((app.preview_scroll, 0));
+    frame.render_widget(pane, area);
 }
 
 fn render_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, compact: bool) {
@@ -1094,7 +1179,7 @@ fn render_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, compac
     frame.render_widget(status_widget, rows[0]);
 
     let hints_text = format!(
-        " {}:Quit(cd)  {}/{}:Quit  {}:New  {}:Rename  {}:Sel  {}/{}/{}:Copy/Cut/Paste  {}:Trash  {}:Perm  {}:Hidden  {}:Theme  {}:Help",
+        " {}:Quit(cd)  {}/{}:Quit  {}:New  {}:Rename  {}:Sel  {}/{}/{}:Copy/Cut/Paste  {}:Trash  {}:Perm  {}:Meta  {}:Hidden  {}:Theme  {}:Help",
         Keybinds::primary_short(&kb.quit_cd),
         Keybinds::primary_short(&kb.quit),
         Keybinds::primary_short(&kb.cancel),
@@ -1106,6 +1191,7 @@ fn render_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, compac
         Keybinds::primary_short(&kb.paste),
         Keybinds::primary_short(&kb.trash),
         Keybinds::primary_short(&kb.toggle_permissions),
+        Keybinds::primary_short(&kb.toggle_metadata),
         Keybinds::primary_short(&kb.toggle_hidden),
         Keybinds::primary_short(&kb.cycle_theme),
         Keybinds::primary_short(&kb.toggle_help),
@@ -1122,7 +1208,7 @@ fn render_help_modal(frame: &mut Frame, theme: &Theme, kb: &Keybinds, area: Rect
     let modal_width = 72_u16
         .min(area.width.saturating_sub(4))
         .max(area.width.min(20));
-    let modal_height = 29_u16
+    let modal_height = 30_u16
         .min(area.height.saturating_sub(2))
         .max(area.height.min(6));
     let popup_area = centered_rect(modal_width, modal_height, area);
@@ -1264,12 +1350,16 @@ fn render_help_modal(frame: &mut Frame, theme: &Theme, kb: &Keybinds, area: Rect
             "Toggle preview pane",
         ),
         (
+            Keybinds::format_short(&kb.toggle_metadata),
+            "Toggle metadata pane",
+        ),
+        (
             format!(
                 "{} / {}",
                 Keybinds::format_short(&kb.preview_scroll_down),
                 Keybinds::format_short(&kb.preview_scroll_up),
             ),
-            "Scroll preview down / up",
+            "Scroll preview / metadata down / up",
         ),
         (Keybinds::format_short(&kb.search), "Live filter entries"),
         (
@@ -2257,6 +2347,33 @@ toggle_help = "F1"
         assert!(wide_list_lines[0].contains("Date Modified    Name"));
         assert!(wide_list_lines[1].contains(&format!("{expected_ts} alpha.txt")));
         assert!(!wide_list_lines[1].contains(&format!("{expected_ts}  alpha.txt")));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn renders_metadata_pane_footer_hint_and_help_modal() {
+        let base = std::env::temp_dir().join(format!("lsi_ui_meta_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("note.txt"), "hello\nworld\n").unwrap();
+
+        let args = Args::try_parse_from(["lsi", "--metadata", base.to_str().unwrap()]).unwrap();
+        let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
+
+        let backend = TestBackend::new(110, 32);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let meta_out = buffer_to_string(&terminal);
+        assert!(meta_out.contains("Metadata: note.txt"));
+        assert!(meta_out.contains("Text File"));
+        assert!(meta_out.contains("2 (LF)"));
+        assert!(meta_out.contains("m:Meta"));
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('?')));
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let help_out = buffer_to_string(&terminal);
+        assert!(help_out.contains("Toggle metadata pane"));
 
         let _ = fs::remove_dir_all(&base);
     }

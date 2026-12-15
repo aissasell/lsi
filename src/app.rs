@@ -14,6 +14,10 @@ use crate::config::{load_named_theme, load_user_config, ExitBehavior, LoadedConf
 use crate::fs_entry::{current_uid, read_directory_with_cache, FileEntry, IdentityCache};
 use crate::fs_ops;
 use crate::keybinds::{Keybinds, NormalAction};
+use crate::metadata::{
+    collect_tier1_metadata, needs_async_collection, MetadataData, MetadataRequest,
+    MetadataRuntimeConfig, MetadataWorker,
+};
 use crate::openers::{
     collect_valid_targets, is_likely_text_file, spawn_background_command, Openers, ResolvedOpener,
 };
@@ -49,6 +53,15 @@ pub enum InputMode {
 pub enum ClipboardMode {
     Copy,
     Cut,
+}
+
+/// Active right-hand side pane in the interactive TUI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SidePane {
+    #[default]
+    None,
+    Preview,
+    Metadata,
 }
 
 /// Clipboard storing paths marked for copy (`y`) or cut (`x`).
@@ -130,7 +143,7 @@ pub struct App {
     pub show_time: bool,
     pub show_size: bool,
     pub show_icons: bool,
-    pub show_preview: bool,
+    pub side_pane: SidePane,
     pub show_borders: bool,
     pub show_footer: bool,
     pub on_exit: ExitBehavior,
@@ -174,6 +187,12 @@ pub struct App {
     pub preview_in_flight: bool,
     preview_started_at: Option<Instant>,
     preview_worker: Option<PreviewWorker>,
+    metadata_config: MetadataRuntimeConfig,
+    metadata_path: Option<PathBuf>,
+    pub metadata_data: MetadataData,
+    metadata_req_id: u64,
+    pub metadata_in_flight: bool,
+    metadata_worker: Option<MetadataWorker>,
     image_picker: Option<Arc<ImagePickerHandle>>,
     image_picker_probed: bool,
     uses_kitty_graphics: bool,
@@ -204,7 +223,17 @@ impl App {
             cfg.show_size.unwrap_or(true)
         };
         let show_icons = args.show_icons_override().or(cfg.show_icons).unwrap_or(true);
-        let show_preview = args.preview || cfg.show_preview.unwrap_or(false);
+        let side_pane = if args.metadata {
+            SidePane::Metadata
+        } else if args.preview {
+            SidePane::Preview
+        } else if cfg.show_metadata.unwrap_or(false) {
+            SidePane::Metadata
+        } else if cfg.show_preview.unwrap_or(false) {
+            SidePane::Preview
+        } else {
+            SidePane::None
+        };
         let show_borders = args
             .show_borders_override()
             .or(cfg.show_borders)
@@ -286,6 +315,15 @@ impl App {
                 .max(1)
                 .saturating_mul(1024 * 1024),
         };
+        let metadata_max_mb = cfg
+            .metadata_max_file_mb
+            .or(cfg.preview_max_file_mb)
+            .unwrap_or(20)
+            .max(1);
+        let metadata_config = MetadataRuntimeConfig {
+            fields: cfg.metadata.clone(),
+            max_file_bytes: metadata_max_mb.saturating_mul(1024 * 1024),
+        };
         let initial_picker = if preview_config.image_preview
             && preview_config.image_protocol != ImageProtocol::Off
         {
@@ -308,7 +346,7 @@ impl App {
             show_time,
             show_size,
             show_icons,
-            show_preview,
+            side_pane,
             show_borders,
             show_footer,
             on_exit,
@@ -347,6 +385,12 @@ impl App {
             preview_in_flight: false,
             preview_started_at: None,
             preview_worker: None,
+            metadata_config,
+            metadata_path: None,
+            metadata_data: MetadataData::Empty,
+            metadata_req_id: 0,
+            metadata_in_flight: false,
+            metadata_worker: None,
             image_picker: initial_picker,
             image_picker_probed: false,
             uses_kitty_graphics: false,
@@ -382,9 +426,14 @@ impl App {
         self.visible_entries.get(idx)
     }
 
+    /// Returns whether the preview pane is currently active.
+    pub const fn show_preview(&self) -> bool {
+        matches!(self.side_pane, SidePane::Preview)
+    }
+
     /// Computes the desired inline viewport height based on visible entries, capped at `max_rows`.
     pub fn desired_inline_height(&self) -> u16 {
-        if self.input_mode == InputMode::Help || self.show_preview {
+        if self.input_mode == InputMode::Help || self.side_pane != SidePane::None {
             return self.max_rows;
         }
         let entry_rows = u16::try_from(self.visible_entries.len().max(1)).unwrap_or(u16::MAX);
@@ -427,9 +476,12 @@ impl App {
     pub fn load_directory(&mut self, preferred_name: Option<&str>) -> Result<()> {
         let entries = read_directory_with_cache(&self.current_dir, &mut self.identity_cache)?;
         self.clear_entry_messages();
+        if let Some(ref worker) = self.metadata_worker {
+            worker.clear_cache();
+        }
         self.all_entries = entries;
         self.refresh_visible_entries(preferred_name);
-        self.update_preview(true);
+        self.update_side_pane(true);
         Ok(())
     }
 
@@ -471,7 +523,7 @@ impl App {
         }
 
         self.remember_current_selection();
-        self.update_preview(false);
+        self.update_side_pane(false);
     }
 
     fn remember_current_selection(&mut self) {
@@ -775,8 +827,7 @@ impl App {
                             paths,
                         };
                     }
-                    self.show_preview = true;
-                    self.update_preview(true);
+                    self.set_side_pane(SidePane::Preview);
                     self.status_message = Some(format!(
                         "No GUI display detected; previewing {label}"
                     ));
@@ -791,8 +842,7 @@ impl App {
                                 paths,
                             };
                         }
-                        self.show_preview = true;
-                        self.update_preview(true);
+                        self.set_side_pane(SidePane::Preview);
                         self.status_message = Some(format!(
                             "Could not launch opener ({err}); previewing {label}"
                         ));
@@ -846,7 +896,7 @@ impl App {
         };
         self.table_state.select(Some(next));
         self.remember_current_selection();
-        self.update_preview(false);
+        self.update_side_pane(false);
     }
 
     /// Selects the first visible entry.
@@ -856,7 +906,7 @@ impl App {
         } else {
             self.table_state.select(Some(0));
             self.remember_current_selection();
-            self.update_preview(false);
+            self.update_side_pane(false);
         }
     }
 
@@ -868,7 +918,7 @@ impl App {
             self.table_state
                 .select(Some(self.visible_entries.len() - 1));
             self.remember_current_selection();
-            self.update_preview(false);
+            self.update_side_pane(false);
         }
     }
 
@@ -1221,7 +1271,7 @@ impl App {
             NormalAction::CycleTheme => {
                 self.theme_name = self.theme_name.next(self.custom_theme.is_some());
                 self.status_message = Some(format!("Theme: {}", self.active_theme_label()));
-                if self.show_preview {
+                if self.show_preview() {
                     self.update_preview(true);
                 }
                 AppAction::None
@@ -1255,23 +1305,23 @@ impl App {
                 AppAction::None
             }
 
-            // Preview, search, help
+            // Preview, metadata, search, help
             NormalAction::TogglePreview => {
-                self.show_preview = !self.show_preview;
-                if self.show_preview {
-                    self.preview_scroll = 0;
-                    self.update_preview(true);
+                let next = if self.side_pane == SidePane::Preview {
+                    SidePane::None
                 } else {
-                    self.preview_path = None;
-                    self.preview_data = PreviewData::Empty;
-                    self.preview_scroll = 0;
-                    self.preview_in_flight = false;
-                    self.preview_started_at = None;
-                    if self.uses_kitty_graphics {
-                        self.pending_graphics_clear = true;
-                        self.clear_preview_cache();
-                    }
-                }
+                    SidePane::Preview
+                };
+                self.set_side_pane(next);
+                AppAction::None
+            }
+            NormalAction::ToggleMetadata => {
+                let next = if self.side_pane == SidePane::Metadata {
+                    SidePane::None
+                } else {
+                    SidePane::Metadata
+                };
+                self.set_side_pane(next);
                 AppAction::None
             }
             NormalAction::PreviewScrollDown => {
@@ -1898,12 +1948,15 @@ impl App {
 
     /// Cleans transient interactive UI state before clearing the TUI on exit when `list_on_exit` is enabled.
     pub fn prepare_list_on_exit(&mut self) {
-        self.show_preview = false;
+        self.side_pane = SidePane::None;
         self.preview_path = None;
         self.preview_data = PreviewData::Empty;
         self.preview_scroll = 0;
         self.preview_in_flight = false;
         self.preview_started_at = None;
+        self.metadata_path = None;
+        self.metadata_data = MetadataData::Empty;
+        self.metadata_in_flight = false;
         self.pending_graphics_clear = false;
 
         self.show_borders = false;
@@ -1925,7 +1978,7 @@ impl App {
 
     /// Lazily probes terminal image protocol capabilities once on a live TTY when preview opens.
     pub fn ensure_image_picker_ready(&mut self) {
-        if !self.show_preview
+        if !self.show_preview()
             || self.image_picker_probed
             || !self.preview_config.image_preview
             || self.preview_config.image_protocol == ImageProtocol::Off
@@ -1965,7 +2018,7 @@ impl App {
         #[cfg(feature = "image-preview")]
         if matches!(self.preview_data, PreviewData::Image { .. }) {
             self.preview_data = PreviewData::Empty;
-            if self.show_preview {
+            if self.show_preview() {
                 self.update_preview(true);
             }
         }
@@ -1979,7 +2032,7 @@ impl App {
         }
         self.preview_area = next;
         #[cfg(feature = "image-preview")]
-        if self.show_preview
+        if self.show_preview()
             && (matches!(self.preview_data, PreviewData::Image { .. })
                 || (self.preview_in_flight
                     && self.selected_entry().is_some_and(|e| {
@@ -2001,23 +2054,65 @@ impl App {
                 .is_some_and(|started| started.elapsed() >= Duration::from_millis(30))
     }
 
-    /// Scrolls text or directory preview content vertically by `delta` rows.
-    pub fn scroll_preview(&mut self, delta: i32) {
-        if !self.show_preview {
+    /// Switches the active right-hand side pane cleanly, clearing Kitty graphics if needed.
+    pub fn set_side_pane(&mut self, next: SidePane) {
+        if self.side_pane == next {
             return;
         }
-        let total_lines = match &self.preview_data {
-            PreviewData::Text {
-                lines, truncated, ..
-            } => lines.len() + usize::from(*truncated),
-            PreviewData::Directory {
-                entries,
-                total_count,
-            } => entries.len() + usize::from(*total_count > entries.len()),
-            PreviewData::Metadata { rows, note, .. } => {
-                1 + rows.len() + if note.is_some() { 2 } else { 0 }
+        if self.side_pane == SidePane::Preview {
+            self.preview_path = None;
+            self.preview_data = PreviewData::Empty;
+            self.preview_in_flight = false;
+            self.preview_started_at = None;
+            if self.uses_kitty_graphics {
+                self.pending_graphics_clear = true;
+                self.clear_preview_cache();
             }
-            _ => 0,
+        } else if self.side_pane == SidePane::Metadata {
+            self.metadata_path = None;
+            self.metadata_data = MetadataData::Empty;
+            self.metadata_in_flight = false;
+        }
+        self.preview_scroll = 0;
+        self.side_pane = next;
+        self.update_side_pane(true);
+    }
+
+    /// Refreshes whichever right-hand pane (`Preview` or `Metadata`) is currently active.
+    pub fn update_side_pane(&mut self, force: bool) {
+        match self.side_pane {
+            SidePane::None => {}
+            SidePane::Preview => self.update_preview(force),
+            SidePane::Metadata => self.update_metadata(force),
+        }
+    }
+
+    /// Scrolls preview or metadata pane content vertically by `delta` rows.
+    pub fn scroll_preview(&mut self, delta: i32) {
+        if self.side_pane == SidePane::None {
+            return;
+        }
+        let total_lines = match self.side_pane {
+            SidePane::None => 0,
+            SidePane::Preview => match &self.preview_data {
+                PreviewData::Text {
+                    lines, truncated, ..
+                } => lines.len() + usize::from(*truncated),
+                PreviewData::Directory {
+                    entries,
+                    total_count,
+                } => entries.len() + usize::from(*total_count > entries.len()),
+                PreviewData::Metadata { rows, note, .. } => {
+                    1 + rows.len() + if note.is_some() { 2 } else { 0 }
+                }
+                _ => 0,
+            },
+            SidePane::Metadata => match &self.metadata_data {
+                MetadataData::Entries(rows) => rows.len(),
+                MetadataData::Loading(rows) => rows.len() + 2,
+                MetadataData::Error(_) => 1,
+                MetadataData::Empty => 0,
+            },
         };
         let visible_rows = usize::from(self.preview_area.1.max(1));
         let max_scroll =
@@ -2031,9 +2126,9 @@ impl App {
         }
     }
 
-    /// Dispatches an asynchronous preview update if `show_preview` is enabled and target changed or forced.
+    /// Dispatches an asynchronous preview update if `SidePane::Preview` is active and target changed or forced.
     pub fn update_preview(&mut self, force: bool) {
-        if !self.show_preview {
+        if !self.show_preview() {
             return;
         }
         let Some(selected) = self.selected_entry().cloned() else {
@@ -2100,6 +2195,83 @@ impl App {
         let deadline = Instant::now() + timeout;
         while self.preview_in_flight && Instant::now() < deadline {
             if self.poll_preview_results() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Updates the metadata pane using instant Tier 1 data and optional Tier 2 background worker.
+    pub fn update_metadata(&mut self, force: bool) {
+        if self.side_pane != SidePane::Metadata {
+            return;
+        }
+        let Some(selected) = self.selected_entry().cloned() else {
+            self.metadata_path = None;
+            self.metadata_data = MetadataData::Empty;
+            self.preview_scroll = 0;
+            self.metadata_in_flight = false;
+            return;
+        };
+
+        let same_path = self.metadata_path.as_ref() == Some(&selected.path);
+        if !force && same_path {
+            return;
+        }
+        if !same_path {
+            self.preview_scroll = 0;
+        }
+
+        self.metadata_path = Some(selected.path.clone());
+        let (kind, tier1_rows) = collect_tier1_metadata(&selected, &self.metadata_config.fields);
+
+        if !needs_async_collection(kind, &self.metadata_config.fields) {
+            self.metadata_data = MetadataData::Entries(tier1_rows);
+            self.metadata_in_flight = false;
+            return;
+        }
+
+        self.metadata_data = MetadataData::Loading(tier1_rows);
+        self.metadata_req_id = self.metadata_req_id.wrapping_add(1);
+        self.metadata_in_flight = true;
+
+        if self.metadata_worker.is_none() {
+            self.metadata_worker = Some(MetadataWorker::spawn());
+        }
+        if let Some(ref worker) = self.metadata_worker {
+            worker.send_request(MetadataRequest {
+                req_id: self.metadata_req_id,
+                entry: selected,
+                show_hidden: self.show_hidden,
+                config: self.metadata_config.clone(),
+            });
+        }
+    }
+
+    /// Drains completed responses from the background metadata worker, returning `true` if updated.
+    pub fn poll_metadata_results(&mut self) -> bool {
+        let Some(ref worker) = self.metadata_worker else {
+            return false;
+        };
+        let mut updated = false;
+        while let Ok(resp) = worker.try_recv() {
+            if resp.req_id != self.metadata_req_id {
+                continue;
+            }
+            if self.metadata_path.as_ref() == Some(&resp.path) {
+                self.metadata_data = resp.data;
+                self.metadata_in_flight = false;
+                updated = true;
+            }
+        }
+        updated
+    }
+
+    #[cfg(test)]
+    pub fn wait_for_metadata_for_test(&mut self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        while self.metadata_in_flight && Instant::now() < deadline {
+            if self.poll_metadata_results() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -3054,7 +3226,7 @@ rename_clear = "Ctrl+k"
 
         // Toggling preview off clears preview_path and preview_data immediately
         app.handle_key(KeyEvent::from(KeyCode::Char('v')));
-        assert!(!app.show_preview);
+        assert!(!app.show_preview());
         assert!(app.preview_path.is_none());
         assert!(matches!(app.preview_data, PreviewData::Empty));
         assert_eq!(app.preview_scroll, 0);
@@ -3069,7 +3241,7 @@ rename_clear = "Ctrl+k"
 
             app.set_preview_area(40, 18);
             app.handle_key(KeyEvent::from(KeyCode::Char('v')));
-            assert!(app.show_preview);
+            assert!(app.show_preview());
             assert!(app.preview_in_flight);
             let req_before = app.preview_req_id;
 
@@ -3165,7 +3337,7 @@ rename_clear = "Ctrl+k"
         .unwrap();
         let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
         assert_eq!(app.on_exit, ExitBehavior::List);
-        assert!(app.show_preview);
+        assert!(app.show_preview());
         assert!(app.show_borders);
         assert!(app.show_footer);
         app.wait_for_preview_for_test(Duration::from_secs(2));
@@ -3180,7 +3352,7 @@ rename_clear = "Ctrl+k"
 
         app.prepare_list_on_exit();
 
-        assert!(!app.show_preview);
+        assert!(!app.show_preview());
         assert!(app.preview_path.is_none());
         assert!(matches!(app.preview_data, PreviewData::Empty));
         assert_eq!(app.preview_scroll, 0);
@@ -3551,6 +3723,53 @@ prepend_rules = [
         app.set_entry_message(one, MessageKind::Success, "transient", None);
         app.prepare_list_on_exit();
         assert!(app.entry_messages.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn metadata_pane_toggles_clears_kitty_graphics_and_scrolls() {
+        let root = make_test_tree();
+        fs::write(root.join("readme.md"), "# Header\nLine 2\n").unwrap();
+
+        let args = Args::try_parse_from(["lsi", "--metadata", root.to_str().unwrap()]).unwrap();
+        let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
+        app.set_preview_area(40, 3);
+        assert_eq!(app.side_pane, SidePane::Metadata);
+        assert_eq!(app.desired_inline_height(), app.max_rows);
+
+        // Directory initially selected -> waits for async item_count worker
+        app.wait_for_metadata_for_test(Duration::from_secs(2));
+        assert!(!app.metadata_in_flight);
+        assert!(matches!(app.metadata_data, MetadataData::Entries(_)));
+
+        // Move to readme.md (Tier 1 sync text metadata) and test scrolling
+        let readme_idx = app
+            .visible_entries
+            .iter()
+            .position(|e| e.name == "readme.md")
+            .unwrap();
+        app.select_first();
+        app.move_selection(readme_idx as isize);
+        assert!(!app.metadata_in_flight);
+        app.handle_key(KeyEvent::from(KeyCode::Char('J')));
+        assert!(app.preview_scroll > 0);
+
+        // Switch Metadata -> Preview -> Metadata with Kitty graphics enabled -> pending_graphics_clear set
+        app.handle_key(KeyEvent::from(KeyCode::Char('v')));
+        assert_eq!(app.side_pane, SidePane::Preview);
+        assert_eq!(app.preview_scroll, 0);
+        assert!(matches!(app.metadata_data, MetadataData::Empty));
+
+        app.uses_kitty_graphics = true;
+        app.handle_key(KeyEvent::from(KeyCode::Char('m')));
+        assert_eq!(app.side_pane, SidePane::Metadata);
+        assert!(app.take_pending_graphics_clear());
+
+        // Toggling 'm' again closes the metadata pane
+        app.handle_key(KeyEvent::from(KeyCode::Char('m')));
+        assert_eq!(app.side_pane, SidePane::None);
+        assert!(matches!(app.metadata_data, MetadataData::Empty));
 
         let _ = fs::remove_dir_all(&root);
     }

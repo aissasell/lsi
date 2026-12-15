@@ -44,6 +44,7 @@ Options resolve in the following priority order (highest to lowest):
 | `--dirs-first` | | `true` | Group directories before files |
 | `--no-dirs-first` | | `false` | Do not group directories before files |
 | `--preview` | | `false` | Start with the side-by-side preview pane open |
+| `--metadata` | | `false` | Start with the side-by-side metadata pane open (mutually overrides `--preview`) |
 | `-n, --max-rows <MAX_ROWS>` | `--height` | `20` | Maximum number of inline terminal rows to use (clamped to `>= 3`) |
 | `--cwd-file <PATH>` | | none | Write the final working directory to `<PATH>` when exiting with `q` |
 | `-h, --help` | | | Print help |

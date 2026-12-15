@@ -6,6 +6,7 @@ mod fs_entry;
 mod fs_ops;
 mod icons;
 mod keybinds;
+mod metadata;
 mod openers;
 mod preview;
 mod term_cwd;
@@ -111,6 +112,7 @@ fn run_event_loop(app: &mut App, emitted_cwd_osc: &mut bool) -> Result<QuitOutco
     loop {
         app.ensure_image_picker_ready();
         let _ = app.poll_preview_results();
+        let _ = app.poll_metadata_results();
         let _ = app.prune_expired_entry_messages();
         if app.take_pending_graphics_clear() {
             clear_terminal_graphics(&mut io::stdout(), app.uses_kitty_graphics())?;
@@ -131,7 +133,8 @@ fn run_event_loop(app: &mut App, emitted_cwd_osc: &mut bool) -> Result<QuitOutco
 
         terminal.draw(|frame| ui::draw(frame, app))?;
 
-        let poll_timeout = match (app.preview_in_flight, app.next_entry_message_expiry()) {
+        let worker_busy = app.preview_in_flight || app.metadata_in_flight;
+        let poll_timeout = match (worker_busy, app.next_entry_message_expiry()) {
             (true, Some(rem)) => {
                 Some(Duration::from_millis(16).min(rem.max(Duration::from_millis(1))))
             }

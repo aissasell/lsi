@@ -782,15 +782,15 @@ fn finalize_generated_thumb(
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-struct FfprobeMeta {
-    format_name: Option<String>,
-    duration_secs: Option<String>,
-    bit_rate: Option<u64>,
-    video_codec: Option<String>,
-    width: u32,
-    height: u32,
-    fps: Option<String>,
-    audio_codec: Option<String>,
+pub(crate) struct FfprobeMeta {
+    pub(crate) format_name: Option<String>,
+    pub(crate) duration_secs: Option<String>,
+    pub(crate) bit_rate: Option<u64>,
+    pub(crate) video_codec: Option<String>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) fps: Option<String>,
+    pub(crate) audio_codec: Option<String>,
 }
 
 #[derive(Default)]
@@ -934,7 +934,7 @@ fn parse_ffprobe_ini(raw: &str) -> FfprobeMeta {
     out
 }
 
-fn probe_video_metadata(
+pub(crate) fn probe_video_metadata(
     path: &Path,
     tools: &VideoToolPaths<'_>,
     is_cancelled: &mut dyn FnMut() -> bool,
@@ -975,7 +975,7 @@ fn probe_video_metadata(
     }
 }
 
-fn format_bitrate(bps: u64) -> String {
+pub(crate) fn format_bitrate(bps: u64) -> String {
     if bps >= 1_000_000 {
         format!("{:.1} Mbps", bps as f64 / 1_000_000.0)
     } else if bps >= 1_000 {

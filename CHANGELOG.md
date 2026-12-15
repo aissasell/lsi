@@ -5,6 +5,12 @@ All notable changes to `lsi` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Configurable, type-aware Metadata Pane (`src/metadata/`, `src/app.rs`, `src/ui.rs`, `src/config.rs`, `src/cli.rs`, `src/keybinds.rs`)**: Added a dedicated right-hand Metadata Pane toggled via `m` (`toggle_metadata`) or launched with `--metadata` / `show_metadata = true`. Classifies entries (`Directory`, `Symlink`, `Image`, `Video`, `Pdf`, `.doc`/`.docx`/`.odt`, `Text`, `Binary`) and collects only fields enabled under `[metadata]` in `config.toml` using a fast synchronous Tier 1 pass plus a cancellable async LRU worker for deep inspection (image headers & optional EXIF, PDF Info Dictionary + XMP + encryption, Office/OpenDocument properties + encryption, directory counts, and `ffprobe` video streams). Gated heavy format parsers behind the default `rich-metadata` Cargo feature so `--no-default-features` remains minimal.
+
 ## [1.8.0] - 2026-12-11
 
 ### Added
