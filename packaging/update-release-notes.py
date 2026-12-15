@@ -32,7 +32,7 @@ sudo apt update && sudo apt install lsi
 ```sh
 curl -fsSL https://aissasell.github.io/arch/pubkey.gpg | sudo pacman-key --add -
 sudo pacman-key --lsign-key aissasell@gmail.com
-printf '\n[aissasell]\nServer = https://aissasell.github.io/arch/$arch\n' | sudo tee -a /etc/pacman.conf
+printf '[aissasell]Server = https://aissasell.github.io/arch/$arch' | sudo tee -a /etc/pacman.conf
 sudo pacman -Syu lsi
 ```
 {SNIPPETS_END}"""
@@ -126,7 +126,11 @@ def upsert_download_rows(body: str, rows: list[str], tag: str) -> str:
         return f"{body.rstrip()}\n\n{table}" if body.strip() else table
 
     section_end = next(
-        (i for i in range(download_idx + 1, len(lines)) if re.match(r"^##\s+", lines[i])),
+        (
+            i
+            for i in range(download_idx + 1, len(lines))
+            if re.match(r"^##\s+", lines[i])
+        ),
         len(lines),
     )
 
@@ -141,7 +145,9 @@ def upsert_download_rows(body: str, rows: list[str], tag: str) -> str:
     )
     if last_table_idx is not None:
         updated_section = (
-            section_lines[: last_table_idx + 1] + rows + section_lines[last_table_idx + 1 :]
+            section_lines[: last_table_idx + 1]
+            + rows
+            + section_lines[last_table_idx + 1 :]
         )
     else:
         updated_section = section_lines + [
