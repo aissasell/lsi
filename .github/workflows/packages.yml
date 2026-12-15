@@ -1,4 +1,4 @@
-name: Linux Packages (DEB, RPM & APT)
+name: Linux Packages (DEB, RPM, Arch, APT & Pacman)
 
 on:
   workflow_run:
@@ -15,6 +15,11 @@ on:
         required: false
         default: true
         type: boolean
+      publish_arch:
+        description: "Also publish Arch packages to the GitHub Pages Pacman repo (aissasell/arch)"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -22,6 +27,7 @@ permissions:
 env:
   NFPM_VERSION: "2.49.0"
   APT_REPO: "aissasell/apt"
+  ARCH_REPO: "aissasell/arch"
 
 jobs:
   build-and-upload:
@@ -88,21 +94,22 @@ jobs:
             envsubst '${ARCH} ${VERSION} ${SRC_DIR}' < packaging/nfpm.yaml > "work/${ARCH}/nfpm.yaml"
             nfpm package --config "work/${ARCH}/nfpm.yaml" --packager deb --target dist/
             nfpm package --config "work/${ARCH}/nfpm.yaml" --packager rpm --target dist/
+            nfpm package --config "work/${ARCH}/nfpm.yaml" --packager archlinux --target dist/
           done
           (
             cd dist
-            for f in *.deb *.rpm; do
+            for f in *.deb *.rpm *.pkg.tar.zst; do
               sha256sum "$f" > "${f}.sha256"
             done
           )
           ls -lh dist/
 
-      - name: Upload .deb and .rpm to GitHub Release
+      - name: Upload .deb, .rpm, and .pkg.tar.zst to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.resolve.outputs.tag }}
         run: |
-          gh release upload "$TAG" dist/*.deb dist/*.rpm dist/*.sha256 --clobber
+          gh release upload "$TAG" dist/*.deb dist/*.rpm dist/*.pkg.tar.zst dist/*.sha256 --clobber
 
       - name: Update GitHub Release notes
         env:
@@ -124,6 +131,12 @@ jobs:
         with:
           name: deb-packages
           path: dist/*.deb
+
+      - name: Upload Arch packages for Pacman publishing
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-packages
+          path: dist/*.pkg.tar.zst
 
   publish-apt:
     needs: build-and-upload
@@ -239,6 +252,144 @@ jobs:
           git add -A
           if git diff --cached --quiet; then
             echo "No changes to APT repository."
+            exit 0
+          fi
+          git commit -m "Release lsi ${TAG}"
+          git push origin HEAD:main
+
+  publish-arch:
+    needs: build-and-upload
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.publish_arch) ||
+      (github.event_name != 'workflow_dispatch' && needs.build-and-upload.outputs.is_prerelease != 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Arch repository secrets
+        env:
+          ARCH_REPO_TOKEN: ${{ secrets.ARCH_REPO_TOKEN || secrets.APT_REPO_TOKEN }}
+          ARCH_GPG_PRIVATE_KEY: ${{ secrets.ARCH_GPG_PRIVATE_KEY || secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          if [ -z "$ARCH_REPO_TOKEN" ] || [ -z "$ARCH_GPG_PRIVATE_KEY" ]; then
+            echo "::error::Missing ARCH_REPO_TOKEN/APT_REPO_TOKEN or ARCH_GPG_PRIVATE_KEY/APT_GPG_PRIVATE_KEY secret. Configure both in aissasell/lsi repository secrets (or set publish_arch=false on workflow_dispatch to skip Arch publishing)."
+            exit 1
+          fi
+
+      - name: Install GPG tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gnupg
+
+      - name: Download Arch packages
+        uses: actions/download-artifact@v4
+        with:
+          name: arch-packages
+          path: new-arch-pkgs
+
+      - name: Clone Arch repository
+        env:
+          ARCH_REPO_TOKEN: ${{ secrets.ARCH_REPO_TOKEN || secrets.APT_REPO_TOKEN }}
+        run: |
+          git clone "https://x-access-token:${ARCH_REPO_TOKEN}@github.com/${ARCH_REPO}.git" arch-repo
+          cd arch-repo
+          if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
+            git checkout -b main
+          fi
+
+      - name: Update Pacman database and sign packages
+        env:
+          ARCH_GPG_PRIVATE_KEY: ${{ secrets.ARCH_GPG_PRIVATE_KEY || secrets.APT_GPG_PRIVATE_KEY }}
+          ARCH_GPG_PASSPHRASE: ${{ secrets.ARCH_GPG_PASSPHRASE || secrets.APT_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+
+          export GNUPGHOME="$(mktemp -d)"
+          chmod 700 "$GNUPGHOME"
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+
+          printf '%s\n' "$ARCH_GPG_PRIVATE_KEY" | gpg --batch --import
+          KEY_ID="$(gpg --batch --with-colons --list-secret-keys | awk -F: '/^fpr:/ {print $10; exit}')"
+          if [ -z "$KEY_ID" ]; then
+            echo "::error::Failed to read GPG key fingerprint from ARCH_GPG_PRIVATE_KEY / APT_GPG_PRIVATE_KEY."
+            exit 1
+          fi
+
+          sign_detached_bin() {
+            local file="$1"
+            local sig="${file}.sig"
+            local args=(--batch --yes --digest-algo SHA256 -u "$KEY_ID" --detach-sign -o "$sig")
+            if [ -n "${ARCH_GPG_PASSPHRASE:-}" ]; then
+              printf '%s' "$ARCH_GPG_PASSPHRASE" | gpg "${args[@]}" --pinentry-mode loopback --passphrase-fd 0 "$file"
+            else
+              gpg "${args[@]}" "$file"
+            fi
+          }
+
+          cd arch-repo
+          gpg --batch --yes --armor --export "$KEY_ID" > pubkey.gpg
+          touch .nojekyll
+          if [ ! -f index.html ]; then
+            cat > index.html << 'EOF'
+          <!DOCTYPE html>
+          <html lang="en">
+          <head><meta charset="utf-8"><title>aissasell Arch Linux Repository</title></head>
+          <body>
+            <h1>aissasell Arch Linux Repository</h1>
+            <pre>curl -fsSL https://aissasell.github.io/arch/pubkey.gpg | sudo pacman-key --add -
+          sudo pacman-key --lsign-key aissasell@gmail.com
+          printf '\n[aissasell]\nServer = https://aissasell.github.io/arch/$arch\n' | sudo tee -a /etc/pacman.conf
+          sudo pacman -Syu lsi</pre>
+          </body>
+          </html>
+          EOF
+          fi
+
+          for arch in x86_64 aarch64; do
+            mkdir -p "$arch"
+            for pkg in ../new-arch-pkgs/*-"${arch}".pkg.tar.zst; do
+              [ -f "$pkg" ] || continue
+              dest="${arch}/$(basename "$pkg")"
+              cp -f "$pkg" "$dest"
+              sign_detached_bin "$dest"
+            done
+
+            docker run --rm -v "$PWD:/work" -w /work archlinux:latest \
+              bash -euo pipefail -c "
+                shopt -s nullglob
+                pkgs=(${arch}/*-${arch}.pkg.tar.zst)
+                if [ \${#pkgs[@]} -gt 0 ]; then
+                  repo-add -R ${arch}/aissasell.db.tar.gz \"\${pkgs[@]}\"
+                fi
+              "
+
+            # Remove orphaned package signatures left over after repo-add -R
+            for sig in "${arch}"/*.pkg.tar.zst.sig; do
+              [ -e "$sig" ] || continue
+              if [ ! -f "${sig%.sig}" ]; then
+                rm -f "$sig"
+              fi
+            done
+
+            sign_detached_bin "${arch}/aissasell.db.tar.gz"
+            sign_detached_bin "${arch}/aissasell.files.tar.gz"
+
+            # Replace symlinks created by repo-add with real files for GitHub Pages
+            rm -f "${arch}/aissasell.db" "${arch}/aissasell.db.sig" "${arch}/aissasell.files" "${arch}/aissasell.files.sig"
+            cp -f "${arch}/aissasell.db.tar.gz" "${arch}/aissasell.db"
+            cp -f "${arch}/aissasell.db.tar.gz.sig" "${arch}/aissasell.db.sig"
+            cp -f "${arch}/aissasell.files.tar.gz" "${arch}/aissasell.files"
+            cp -f "${arch}/aissasell.files.tar.gz.sig" "${arch}/aissasell.files.sig"
+          done
+
+      - name: Commit and push Arch repository
+        env:
+          TAG: ${{ needs.build-and-upload.outputs.tag }}
+        run: |
+          cd arch-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to Arch repository."
             exit 0
           fi
           git commit -m "Release lsi ${TAG}"

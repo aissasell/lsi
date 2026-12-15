@@ -21,7 +21,7 @@ When you exit, your terminal scrollback remains intact—and with [Shell Integra
 curl -fsSL https://aissasell.github.io/lsi/install.sh | sh
 ```
 
-On standard Fedora and Debian/Ubuntu systems (with `sudo`), this configures the Copr (`dnf`) or APT (`apt`) repository automatically so `lsi` updates alongside your OS packages. On macOS, other Linux distributions, non-root shells, or when forcing standalone mode (`curl -fsSL https://aissasell.github.io/lsi/install.sh | sh -s -- --standalone`), it installs the prebuilt standalone binary into `~/.local/bin`.
+On standard Fedora, Debian/Ubuntu, and Arch Linux systems (with `sudo`), this configures the Copr (`dnf`), APT (`apt`), or Pacman (`pacman`) repository automatically so `lsi` updates alongside your OS packages. On macOS, other Linux distributions, non-root shells, or when forcing standalone mode (`curl -fsSL https://aissasell.github.io/lsi/install.sh | sh -s -- --standalone`), it installs the prebuilt standalone binary into `~/.local/bin`.
 
 ### Prebuilt Standalone Binaries
 
@@ -51,6 +51,23 @@ sudo apt update && sudo apt install lsi
 ```bash
 sudo dnf copr enable aissasell/lsi
 sudo dnf install lsi
+```
+
+### Arch Linux (Pacman)
+
+```bash
+curl -fsSL https://aissasell.github.io/arch/pubkey.gpg | sudo pacman-key --add -
+sudo pacman-key --lsign-key aissasell@gmail.com
+printf '\n[aissasell]\nServer = https://aissasell.github.io/arch/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu lsi
+```
+
+Or build from source natively on Arch Linux using the included [`packaging/arch/PKGBUILD`](https://github.com/aissasell/lsi/blob/main/packaging/arch/PKGBUILD):
+
+```bash
+git clone https://github.com/aissasell/lsi.git
+cd lsi/packaging/arch
+makepkg -si
 ```
 
 ### Install from Source with Cargo

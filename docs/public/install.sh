@@ -4,11 +4,13 @@ set -eu
 # Smart installer for lsi:
 # - Uses Fedora Copr (`dnf`) on standard Fedora systems (automatic `dnf upgrade`)
 # - Uses the APT repository on Debian/Ubuntu systems (automatic `apt upgrade`)
+# - Uses the Pacman repository on Arch Linux systems (automatic `pacman -Syu`)
 # - Falls back to cargo-dist's standalone installer (`~/.local/bin/lsi`) elsewhere or with --standalone
 
 STANDALONE_INSTALLER_URL="https://github.com/aissasell/lsi/releases/latest/download/lsi-installer.sh"
 APT_PUBKEY_URL="https://aissasell.github.io/apt/pubkey.gpg"
 APT_REPO_LINE="deb [signed-by=/etc/apt/keyrings/aissasell.gpg] https://aissasell.github.io/apt stable main"
+ARCH_PUBKEY_URL="https://aissasell.github.io/arch/pubkey.gpg"
 
 force_standalone=0
 if [ "${LSI_INSTALL_METHOD:-}" = "standalone" ]; then
@@ -26,7 +28,7 @@ Install lsi (interactive terminal file explorer).
 
 Options:
   --standalone   Force installing the prebuilt standalone binary (~/.local/bin/lsi)
-                 instead of configuring native dnf (Copr) or apt repositories.
+                 instead of configuring native dnf (Copr), apt, or pacman repositories.
   -h, --help     Show this help message and exit.
 EOF
     exit 0
@@ -98,6 +100,35 @@ install_debian_apt() {
   warn_if_local_shadows
 }
 
+install_arch_pacman() {
+  printf 'Detected Arch Linux; configuring Pacman repository [aissasell] and installing lsi via pacman...\n'
+  tmp_key="$(mktemp)"
+  trap 'rm -f "$tmp_key"' EXIT HUP INT TERM
+  curl -fsSL "$ARCH_PUBKEY_URL" -o "$tmp_key"
+
+  key_fpr="$(gpg --show-keys --with-colons "$tmp_key" 2>/dev/null | awk -F: '/^fpr:/ {print $10; exit}')"
+  if [ -z "$key_fpr" ]; then
+    printf 'Error: failed to read GPG key fingerprint from %s.\n' "$ARCH_PUBKEY_URL" >&2
+    exit 1
+  fi
+
+  run_priv pacman-key --add "$tmp_key"
+  run_priv pacman-key --lsign-key "$key_fpr"
+  rm -f "$tmp_key"
+  trap - EXIT HUP INT TERM
+
+  if ! grep -q '^\[aissasell\]' /etc/pacman.conf 2>/dev/null; then
+    if [ "$(id -u)" -eq 0 ]; then
+      printf '\n[aissasell]\nServer = https://aissasell.github.io/arch/$arch\n' >>/etc/pacman.conf
+    else
+      printf '\n[aissasell]\nServer = https://aissasell.github.io/arch/$arch\n' | sudo tee -a /etc/pacman.conf >/dev/null
+    fi
+  fi
+
+  run_priv pacman -Syu --noconfirm lsi
+  warn_if_local_shadows
+}
+
 if [ "$force_standalone" -eq 1 ]; then
   install_standalone
   exit 0
@@ -128,6 +159,12 @@ if [ "$os_name" = "Linux" ] && [ -r /etc/os-release ] && can_elevate; then
   *" debian "* | *" ubuntu "*)
     if have_cmd apt-get && have_cmd gpg && have_cmd curl; then
       install_debian_apt
+      exit 0
+    fi
+    ;;
+  *" arch "* | *" archlinux "*)
+    if [ ! -e /etc/steamos-release ] && have_cmd pacman && have_cmd pacman-key && have_cmd gpg && have_cmd curl; then
+      install_arch_pacman
       exit 0
     fi
     ;;

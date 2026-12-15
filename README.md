@@ -36,7 +36,7 @@
 curl -fsSL https://aissasell.github.io/lsi/install.sh | sh
 ```
 
-_(Automatically configures Copr on Fedora and APT on Debian/Ubuntu for native `dnf` / `apt` updates, or falls back to the standalone binary in `~/.local/bin` on macOS, other distros, non-root environments, or when run with `sh -s -- --standalone`.)_
+_(Automatically configures Copr on Fedora, APT on Debian/Ubuntu, and Pacman on Arch Linux for native `dnf` / `apt` / `pacman` updates, or falls back to the standalone binary in `~/.local/bin` on macOS, other distros, non-root environments, or when run with `sh -s -- --standalone`.)_
 
 **Windows (PowerShell):**
 
@@ -59,6 +59,17 @@ sudo apt update && sudo apt install lsi
 sudo dnf copr enable aissasell/lsi
 sudo dnf install lsi
 ```
+
+**Arch Linux (Pacman):**
+
+```sh
+curl -fsSL https://aissasell.github.io/arch/pubkey.gpg | sudo pacman-key --add -
+sudo pacman-key --lsign-key aissasell@gmail.com
+printf '\n[aissasell]\nServer = https://aissasell.github.io/arch/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu lsi
+```
+
+Or build natively from the included PKGBUILD: `cd packaging/arch && makepkg -si`.
 
 **From source (Cargo):**
 

@@ -1,0 +1,48 @@
+# Maintainer: Salem Ben Aissa <aissasell@gmail.com>
+
+pkgname=lsi
+pkgver=1.8.0
+pkgrel=1
+pkgdesc="An interactive eza-like terminal file explorer with Nerd Fonts and themes"
+arch=('x86_64' 'aarch64')
+url="https://github.com/aissasell/lsi"
+license=('MIT')
+depends=('gcc-libs' 'glibc')
+makedepends=('cargo')
+optdepends=(
+  'ffmpegthumbnailer: fast video thumbnail extraction in preview pane'
+  'ffmpeg: fallback video thumbnail extraction and ffprobe metadata'
+  'wl-clipboard: copy file paths to clipboard on Wayland'
+  'xclip: copy file paths to clipboard on X11'
+  'xsel: alternative clipboard backend for copying file paths on X11'
+)
+options=('!lto')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$pkgver.tar.gz")
+sha256sums=('154dc64a99f1cb4bea7949d9c1bd5c48086801cf9178d62e6b79abd5028332a7')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --all-features
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --all-features
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm0755 -t "$pkgdir/usr/bin/" "target/release/$pkgname"
+  install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm0644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

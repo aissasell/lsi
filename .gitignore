@@ -1,3 +1,7 @@
 target/
 todo.org
 *-artifact.md
+packaging/arch/src/
+packaging/arch/pkg/
+packaging/arch/*.tar.*
+packaging/arch/*.sig

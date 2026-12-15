@@ -26,6 +26,15 @@ curl -fsSL https://aissasell.github.io/apt/pubkey.gpg | sudo gpg --dearmor --yes
 echo "deb [signed-by=/etc/apt/keyrings/aissasell.gpg] https://aissasell.github.io/apt stable main" | sudo tee /etc/apt/sources.list.d/aissasell.list
 sudo apt update && sudo apt install lsi
 ```
+
+### Install on Arch Linux via Pacman
+
+```sh
+curl -fsSL https://aissasell.github.io/arch/pubkey.gpg | sudo pacman-key --add -
+sudo pacman-key --lsign-key aissasell@gmail.com
+printf '\n[aissasell]\nServer = https://aissasell.github.io/arch/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu lsi
+```
 {SNIPPETS_END}"""
 
 PACKAGE_ORDER = (
@@ -33,13 +42,17 @@ PACKAGE_ORDER = (
     ("_arm64.deb", "ARM64 Debian / Ubuntu (.deb)"),
     (".x86_64.rpm", "x64 Fedora / RHEL (.rpm)"),
     (".aarch64.rpm", "ARM64 Fedora / RHEL (.rpm)"),
+    ("-x86_64.pkg.tar.zst", "x64 Arch Linux (.pkg.tar.zst)"),
+    ("-aarch64.pkg.tar.zst", "ARM64 Arch Linux (.pkg.tar.zst)"),
 )
 
 
 def collect_package_rows(dist_dir: Path, repo: str, tag: str) -> list[str]:
-    """Return sorted Markdown download table rows for .deb and .rpm artifacts."""
+    """Return sorted Markdown download table rows for .deb, .rpm, and .pkg.tar.zst artifacts."""
     files = sorted(
-        p.name for p in dist_dir.iterdir() if p.is_file() and p.name.endswith((".deb", ".rpm"))
+        p.name
+        for p in dist_dir.iterdir()
+        if p.is_file() and p.name.endswith((".deb", ".rpm", ".pkg.tar.zst"))
     )
     rows: list[str] = []
     seen: set[str] = set()
@@ -55,7 +68,12 @@ def collect_package_rows(dist_dir: Path, repo: str, tag: str) -> list[str]:
 
     for name in files:
         if name not in seen:
-            platform = "Debian / Ubuntu (.deb)" if name.endswith(".deb") else "Fedora / RHEL (.rpm)"
+            if name.endswith(".deb"):
+                platform = "Debian / Ubuntu (.deb)"
+            elif name.endswith(".rpm"):
+                platform = "Fedora / RHEL (.rpm)"
+            else:
+                platform = "Arch Linux (.pkg.tar.zst)"
             rows.append(
                 f"| [{name}]({base_url}/{name}) | {platform} | [checksum]({base_url}/{name}.sha256) |"
             )
@@ -112,7 +130,7 @@ def upsert_download_rows(body: str, rows: list[str], tag: str) -> str:
         len(lines),
     )
 
-    pkg_row_re = re.compile(r"^\|\s*\[[^\]]+\.(?:deb|rpm)\]\(")
+    pkg_row_re = re.compile(r"^\|\s*\[[^\]]+\.(?:deb|rpm|pkg\.tar\.zst)\]\(")
     section_lines = [
         line for line in lines[download_idx:section_end] if not pkg_row_re.match(line)
     ]
