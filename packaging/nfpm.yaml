@@ -3,7 +3,7 @@ arch: "${ARCH}"
 platform: "linux"
 version: "${VERSION}"
 version_schema: "semver"
-release: "1"
+release: "${RELEASE}"
 section: "utils"
 priority: "optional"
 maintainer: "Salem Ben Aissa <aissasell@gmail.com>"
@@ -22,18 +22,11 @@ contents:
   - src: "${SRC_DIR}/README.md"
     dst: "/usr/share/doc/lsi/README.md"
     type: doc
+  - src: "${SRC_DIR}/LICENSE"
+    dst: "/usr/share/licenses/lsi/LICENSE"
+    type: doc
 
 overrides:
-  deb:
-    contents:
-      - src: "${SRC_DIR}/LICENSE"
-        dst: "/usr/share/doc/lsi/copyright"
-        type: doc
-  rpm:
-    contents:
-      - src: "${SRC_DIR}/LICENSE"
-        dst: "/usr/share/licenses/lsi/LICENSE"
-        type: doc
   archlinux:
     depends:
       - gcc-libs
@@ -44,7 +37,3 @@ overrides:
       - "wl-clipboard: copy file paths to clipboard on Wayland"
       - "xclip: copy file paths to clipboard on X11"
       - "xsel: alternative clipboard backend for copying file paths on X11"
-    contents:
-      - src: "${SRC_DIR}/LICENSE"
-        dst: "/usr/share/licenses/lsi/LICENSE"
-        type: doc

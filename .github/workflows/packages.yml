@@ -10,6 +10,11 @@ on:
         description: "Existing GitHub Release tag to package (e.g. 1.4.0)"
         required: true
         type: string
+      pkgrel:
+        description: "Package release number (e.g. 2 to republish a fixed package for an existing tag)"
+        required: false
+        default: "1"
+        type: string
       publish_apt:
         description: "Also publish .deb packages to the GitHub Pages APT repo (aissasell/apt)"
         required: false
@@ -79,9 +84,10 @@ jobs:
             --pattern 'lsi-aarch64-unknown-linux-gnu.tar.xz' \
             --dir work/tarballs
 
-      - name: Build .deb and .rpm packages
+      - name: Build .deb, .rpm, and .pkg.tar.zst packages
         env:
           VERSION: ${{ steps.resolve.outputs.version }}
+          RELEASE: ${{ inputs.pkgrel || '1' }}
         run: |
           set -euo pipefail
           for pair in "amd64:x86_64-unknown-linux-gnu" "arm64:aarch64-unknown-linux-gnu"; do
@@ -91,11 +97,42 @@ jobs:
             tar -xJf "work/tarballs/lsi-${TARGET}.tar.xz" -C "work/${ARCH}"
             export ARCH
             export SRC_DIR="work/${ARCH}/lsi-${TARGET}"
-            envsubst '${ARCH} ${VERSION} ${SRC_DIR}' < packaging/nfpm.yaml > "work/${ARCH}/nfpm.yaml"
+            envsubst '${ARCH} ${VERSION} ${RELEASE} ${SRC_DIR}' < packaging/nfpm.yaml > "work/${ARCH}/nfpm.yaml"
             nfpm package --config "work/${ARCH}/nfpm.yaml" --packager deb --target dist/
             nfpm package --config "work/${ARCH}/nfpm.yaml" --packager rpm --target dist/
             nfpm package --config "work/${ARCH}/nfpm.yaml" --packager archlinux --target dist/
           done
+
+          # Verify every package actually bundles /usr/bin/lsi and is non-trivial in size
+          for f in dist/*.deb; do
+            [ -f "$f" ] || { echo "::error::No .deb packages generated"; exit 1; }
+            size="$(wc -c < "$f")"
+            if [ "$size" -le 500000 ] || ! dpkg-deb -c "$f" | grep -q 'usr/bin/lsi'; then
+              echo "::error::Invalid or empty .deb package: $f (${size} bytes)"
+              exit 1
+            fi
+          done
+          for f in dist/*.pkg.tar.zst; do
+            [ -f "$f" ] || { echo "::error::No .pkg.tar.zst packages generated"; exit 1; }
+            size="$(wc -c < "$f")"
+            if [ "$size" -le 500000 ] || ! tar --zstd -tf "$f" | grep -qE '(^|\./)usr/bin/lsi$'; then
+              echo "::error::Invalid or empty Arch package: $f (${size} bytes)"
+              exit 1
+            fi
+          done
+          for f in dist/*.rpm; do
+            [ -f "$f" ] || { echo "::error::No .rpm packages generated"; exit 1; }
+            size="$(wc -c < "$f")"
+            if [ "$size" -le 500000 ]; then
+              echo "::error::Invalid or empty .rpm package: $f (${size} bytes)"
+              exit 1
+            fi
+            if command -v rpm >/dev/null 2>&1 && ! rpm -qpl "$f" | grep -q '^/usr/bin/lsi$'; then
+              echo "::error::RPM package missing /usr/bin/lsi: $f"
+              exit 1
+            fi
+          done
+
           (
             cd dist
             for f in *.deb *.rpm *.pkg.tar.zst; do
