@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           lsi
-Version:        1.9.0
+Version:        1.9.1
 Release:        1%{?dist}
 Summary:        An interactive eza-like terminal file explorer with Nerd Fonts and themes
 
@@ -47,5 +47,8 @@ install -Dpm 0755 target/release/%{name} %{buildroot}%{_bindir}/%{name}
 %{_bindir}/%{name}
 
 %changelog
+* Wed Dec 16 2026 Salem Ben Aissa <aissasell@gmail.com> - 1.9.1-1
+- Release 1.9.1 (security hardening, parser bounds, and TUI fixes)
+
 * Thu Nov 26 2026 Salem Ben Aissa <aissasell@gmail.com> - 1.4.0-1
 - Initial Fedora Copr package
