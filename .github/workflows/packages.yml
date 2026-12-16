@@ -107,7 +107,8 @@ jobs:
           for f in dist/*.deb; do
             [ -f "$f" ] || { echo "::error::No .deb packages generated"; exit 1; }
             size="$(wc -c < "$f")"
-            if [ "$size" -le 500000 ] || ! dpkg-deb -c "$f" | grep -q 'usr/bin/lsi'; then
+            listing="$(dpkg-deb -c "$f")"
+            if [ "$size" -le 500000 ] || ! grep -q 'usr/bin/lsi' <<< "$listing"; then
               echo "::error::Invalid or empty .deb package: $f (${size} bytes)"
               exit 1
             fi
@@ -115,7 +116,8 @@ jobs:
           for f in dist/*.pkg.tar.zst; do
             [ -f "$f" ] || { echo "::error::No .pkg.tar.zst packages generated"; exit 1; }
             size="$(wc -c < "$f")"
-            if [ "$size" -le 500000 ] || ! tar --zstd -tf "$f" | grep -qE '(^|\./)usr/bin/lsi$'; then
+            listing="$(tar --zstd -tf "$f")"
+            if [ "$size" -le 500000 ] || ! grep -qE '(^|\./)usr/bin/lsi$' <<< "$listing"; then
               echo "::error::Invalid or empty Arch package: $f (${size} bytes)"
               exit 1
             fi
@@ -127,9 +129,12 @@ jobs:
               echo "::error::Invalid or empty .rpm package: $f (${size} bytes)"
               exit 1
             fi
-            if command -v rpm >/dev/null 2>&1 && ! rpm -qpl "$f" | grep -q '^/usr/bin/lsi$'; then
-              echo "::error::RPM package missing /usr/bin/lsi: $f"
-              exit 1
+            if command -v rpm >/dev/null 2>&1; then
+              listing="$(rpm -qpl "$f")"
+              if ! grep -q '^/usr/bin/lsi$' <<< "$listing"; then
+                echo "::error::RPM package missing /usr/bin/lsi: $f"
+                exit 1
+              fi
             fi
           done
 
