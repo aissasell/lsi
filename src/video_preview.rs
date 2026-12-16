@@ -1,11 +1,14 @@
 #[cfg(any(feature = "image-preview", test))]
 use std::ffi::OsStr;
-use std::fs::{self, File};
+#[cfg(any(feature = "image-preview", test))]
+use std::fs::File;
+use std::fs;
 use std::io::{self, Read};
 #[cfg(all(unix, any(feature = "image-preview", test)))]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+#[cfg(any(feature = "image-preview", test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,10 +31,12 @@ pub const VIDEO_DEBOUNCE_MS: u64 = 100;
 #[cfg(feature = "image-preview")]
 const VIDEO_THUMB_TIMEOUT: Duration = Duration::from_secs(3);
 const VIDEO_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+const MAX_FFPROBE_OUTPUT_BYTES: usize = 256 * 1024;
 #[cfg(feature = "image-preview")]
 const DISK_CACHE_MAX_FILES: usize = 200;
 const CHILD_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
+#[cfg(any(feature = "image-preview", test))]
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Returns `true` for common container extensions handled by external video thumbnailers.
@@ -116,6 +121,7 @@ enum SubprocessOutcome {
     SpawnError(#[cfg_attr(not(feature = "image-preview"), allow(dead_code))] io::Error),
 }
 
+#[cfg(feature = "image-preview")]
 fn run_command_cancellable(
     cmd: &mut Command,
     timeout: Duration,
@@ -152,19 +158,79 @@ fn run_command_cancellable(
     }
 }
 
+fn run_command_cancellable_capture(
+    cmd: &mut Command,
+    timeout: Duration,
+    max_bytes: usize,
+    is_cancelled: &mut dyn FnMut() -> bool,
+) -> (SubprocessOutcome, Vec<u8>) {
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return (SubprocessOutcome::NotFound, Vec::new());
+        }
+        Err(err) => return (SubprocessOutcome::SpawnError(err), Vec::new()),
+    };
+
+    let stdout_handle = child.stdout.take().map(|stdout| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout.take(max_bytes as u64).read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let started = Instant::now();
+    let outcome = loop {
+        if is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            break SubprocessOutcome::Cancelled;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break SubprocessOutcome::Exited(status),
+            Ok(None) => {}
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break SubprocessOutcome::SpawnError(err);
+            }
+        }
+        if started.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            break SubprocessOutcome::TimedOut;
+        }
+        thread::sleep(CHILD_POLL_INTERVAL);
+    };
+
+    let captured = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    (outcome, captured)
+}
+
+#[cfg(any(feature = "image-preview", test))]
 struct TempFileGuard(Option<PathBuf>);
 
+#[cfg(any(feature = "image-preview", test))]
 impl TempFileGuard {
     fn new(path: PathBuf) -> Self {
         Self(Some(path))
     }
 
-    #[cfg(feature = "image-preview")]
+    fn set(&mut self, path: PathBuf) {
+        if let Some(prev) = self.0.replace(path) {
+            let _ = fs::remove_file(prev);
+        }
+    }
+
     fn defuse(&mut self) {
         self.0 = None;
     }
 }
 
+#[cfg(any(feature = "image-preview", test))]
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
         if let Some(path) = self.0.take() {
@@ -173,9 +239,84 @@ impl Drop for TempFileGuard {
     }
 }
 
-fn unique_temp_path(dir: &Path, prefix: &str, ext: &str) -> PathBuf {
+#[cfg(any(feature = "image-preview", test))]
+struct TempDirGuard(Option<PathBuf>);
+
+#[cfg(any(feature = "image-preview", test))]
+impl TempDirGuard {
+    fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+}
+
+#[cfg(any(feature = "image-preview", test))]
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
+#[cfg(any(feature = "image-preview", test))]
+fn random_hex_16() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::BuildHasher;
+
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    dir.join(format!(".tmp_{prefix}_{}_{seq}.{ext}", std::process::id()))
+    let a = RandomState::new().hash_one(std::process::id());
+    let b = RandomState::new().hash_one(seq);
+    format!("{a:016x}{b:016x}")
+}
+
+#[cfg(any(feature = "image-preview", test))]
+fn create_private_temp_dir(prefix: &str) -> io::Result<PathBuf> {
+    let base = std::env::temp_dir();
+    for _ in 0..16 {
+        let path = base.join(format!("{prefix}_{}_{}", std::process::id(), random_hex_16()));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "failed to create unique temp directory",
+    ))
+}
+
+#[cfg(any(feature = "image-preview", test))]
+fn create_exclusive_temp_file(dir: &Path, prefix: &str, ext: &str) -> io::Result<PathBuf> {
+    for _ in 0..16 {
+        let path = dir.join(format!(
+            ".tmp_{prefix}_{}_{}.{ext}",
+            std::process::id(),
+            random_hex_16()
+        ));
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&path) {
+            Ok(_) => return Ok(path),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "failed to create unique temp file",
+    ))
 }
 
 /// Ensures relative filenames starting with `-` cannot be interpreted as CLI options.
@@ -610,8 +751,15 @@ fn generate_and_load_via_cli(
     is_cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<PreviewData, GenerateOutcome> {
     let cache_dir_ready = lsi_cache_dir.and_then(|dir| fs::create_dir_all(dir).ok().map(|()| dir));
-    let work_dir = cache_dir_ready.map_or_else(std::env::temp_dir, Path::to_path_buf);
-    let tmp_path = unique_temp_path(&work_dir, "vthumb", "jpg");
+    let (_private_dir_guard, work_dir) = if let Some(dir) = cache_dir_ready {
+        (None, dir.to_path_buf())
+    } else {
+        let priv_dir = create_private_temp_dir("lsi_vthumb")
+            .map_err(|err| GenerateOutcome::Failed(format!("temp dir error: {err}")))?;
+        (Some(TempDirGuard::new(priv_dir.clone())), priv_dir)
+    };
+    let mut tmp_path = create_exclusive_temp_file(&work_dir, "vthumb", "jpg")
+        .map_err(|err| GenerateOutcome::Failed(format!("temp file error: {err}")))?;
     let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
     let input = safe_cli_path(&entry.path);
 
@@ -663,6 +811,11 @@ fn generate_and_load_via_cli(
     for seek_ts in ["00:00:05", "00:00:00"] {
         if is_cancelled() {
             return Err(GenerateOutcome::Cancelled);
+        }
+        if !tmp_path.exists() {
+            tmp_path = create_exclusive_temp_file(&work_dir, "vthumb", "jpg")
+                .map_err(|err| GenerateOutcome::Failed(format!("temp file error: {err}")))?;
+            tmp_guard.set(tmp_path.clone());
         }
 
         let mut ff_cmd = Command::new(tools.ffmpeg);
@@ -942,17 +1095,11 @@ pub(crate) fn probe_video_metadata(
     if !fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
         return Some(Err(()));
     }
-    let tmp_path = unique_temp_path(&std::env::temp_dir(), "probe", "ini");
-    let out_file = match File::create(&tmp_path) {
-        Ok(f) => f,
-        Err(_) => return Some(Err(())),
-    };
-    let _guard = TempFileGuard::new(tmp_path.clone());
 
     let input = safe_cli_path(path);
     let mut cmd = Command::new(tools.ffprobe);
     cmd.stdin(Stdio::null())
-        .stdout(Stdio::from(out_file))
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .args([
             "-v",
@@ -966,13 +1113,16 @@ pub(crate) fn probe_video_metadata(
         ])
         .arg(&input);
 
-    match run_command_cancellable(&mut cmd, VIDEO_PROBE_TIMEOUT, is_cancelled) {
-        SubprocessOutcome::Cancelled => None,
-        SubprocessOutcome::Exited(status) if status.success() => {
-            match fs::read_to_string(&tmp_path) {
-                Ok(raw) => Some(Ok(parse_ffprobe_ini(&raw))),
-                Err(_) => Some(Err(())),
-            }
+    match run_command_cancellable_capture(
+        &mut cmd,
+        VIDEO_PROBE_TIMEOUT,
+        MAX_FFPROBE_OUTPUT_BYTES,
+        is_cancelled,
+    ) {
+        (SubprocessOutcome::Cancelled, _) => None,
+        (SubprocessOutcome::Exited(status), bytes) if status.success() => {
+            let raw = String::from_utf8_lossy(&bytes);
+            Some(Ok(parse_ffprobe_ini(&raw)))
         }
         _ => Some(Err(())),
     }
@@ -1766,5 +1916,23 @@ bit_rate=4200000
         ));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exclusive_temp_file_and_private_dir_enforce_restricted_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let priv_dir = create_private_temp_dir("lsi_priv_test").unwrap();
+        let _dir_guard = TempDirGuard::new(priv_dir.clone());
+        let dir_mode = fs::metadata(&priv_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+
+        let file_path = create_exclusive_temp_file(&priv_dir, "vthumb", "jpg").unwrap();
+        let file_guard = TempFileGuard::new(file_path.clone());
+        let file_mode = fs::metadata(&file_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(file_mode, 0o600);
+        drop(file_guard);
+        assert!(!file_path.exists());
     }
 }

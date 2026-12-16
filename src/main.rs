@@ -34,7 +34,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Position;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
-use crate::app::{App, AppAction};
+use crate::app::{App, AppAction, InputMode};
 use crate::cli::Args;
 use crate::config::ExitBehavior;
 use crate::openers::ResolvedOpener;
@@ -95,6 +95,9 @@ fn main() -> Result<()> {
             Ok(())
         }
         Err(err) => {
+            if app.uses_kitty_graphics() {
+                let _ = clear_terminal_graphics(&mut io::stdout(), true);
+            }
             if emitted_cwd_osc {
                 if let Some(ref orig) = initial_cwd {
                     term_cwd::emit_cwd_osc_to_stdout(orig);
@@ -108,14 +111,26 @@ fn main() -> Result<()> {
 fn run_event_loop(app: &mut App, emitted_cwd_osc: &mut bool) -> Result<QuitOutcome> {
     let mut current_height = app.desired_inline_height();
     let mut terminal = init_inline_terminal(current_height)?;
+    let mut needs_redraw = true;
+    let mut was_showing_loading = false;
 
     loop {
         app.ensure_image_picker_ready();
-        let _ = app.poll_preview_results();
-        let _ = app.poll_metadata_results();
-        let _ = app.prune_expired_entry_messages();
-        if app.take_pending_graphics_clear() {
+        let preview_updated = app.poll_preview_results();
+        let metadata_updated = app.poll_metadata_results();
+        let messages_pruned = app.prune_expired_entry_messages();
+        let cleared_graphics = app.take_pending_graphics_clear();
+        if cleared_graphics {
             clear_terminal_graphics(&mut io::stdout(), app.uses_kitty_graphics())?;
+        }
+        let showing_loading = app.should_show_preview_loading();
+        if preview_updated
+            || metadata_updated
+            || messages_pruned
+            || cleared_graphics
+            || (showing_loading != was_showing_loading)
+        {
+            needs_redraw = true;
         }
 
         let target_height = app.desired_inline_height();
@@ -129,9 +144,14 @@ fn run_event_loop(app: &mut App, emitted_cwd_osc: &mut bool) -> Result<QuitOutco
             terminal.set_cursor_position(origin)?;
             terminal = init_inline_terminal(target_height)?;
             current_height = target_height;
+            needs_redraw = true;
         }
 
-        terminal.draw(|frame| ui::draw(frame, app))?;
+        if needs_redraw {
+            terminal.draw(|frame| ui::draw(frame, app))?;
+            needs_redraw = false;
+            was_showing_loading = app.should_show_preview_loading();
+        }
 
         let worker_busy = app.preview_in_flight || app.metadata_in_flight;
         let poll_timeout = match (worker_busy, app.next_entry_message_expiry()) {
@@ -149,86 +169,109 @@ fn run_event_loop(app: &mut App, emitted_cwd_osc: &mut bool) -> Result<QuitOutco
         }
 
         match event::read()? {
-            Event::Key(key) if key.kind == KeyEventKind::Press => match app.handle_key(key) {
-                AppAction::Quit {
-                    change_dir,
-                    exit_behavior,
-                } => {
-                    if app.uses_kitty_graphics() {
-                        clear_terminal_graphics(&mut io::stdout(), true)?;
-                    }
-                    match exit_behavior {
-                        ExitBehavior::Keep => {
-                            finalize_inline_exit(&mut terminal)?;
-                        }
-                        ExitBehavior::List => {
-                            app.prepare_list_on_exit();
-                            clear_inline_exit(&mut terminal)?;
-                        }
-                        ExitBehavior::Clear => {
-                            clear_inline_exit(&mut terminal)?;
-                        }
-                    }
-                    return Ok(QuitOutcome {
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                needs_redraw = true;
+                match app.handle_key(key) {
+                    AppAction::Quit {
                         change_dir,
                         exit_behavior,
-                    });
-                }
-                AppAction::RunOpener { opener, paths } => {
-                    if app.uses_kitty_graphics() {
-                        clear_terminal_graphics(&mut io::stdout(), true)?;
-                        app.handle_graphics_cleared();
-                    }
-                    let origin = terminal.get_frame().area().as_position();
-                    terminal.clear()?;
-                    terminal.set_cursor_position(origin)?;
-                    restore_terminal_modes()?;
-
-                    if opener.is_blocking() {
-                        term_cwd::emit_cwd_osc_to_stdout(&app.current_dir);
-                        *emitted_cwd_osc = true;
-                    }
-
-                    let run_result = match opener {
-                        ResolvedOpener::BuiltinEdit => launch_editor(&paths, &app.current_dir),
-                        ResolvedOpener::Command { ref run, .. } => {
-                            openers::run_blocking_command(run, &paths, &app.current_dir)
+                    } => {
+                        if app.uses_kitty_graphics() {
+                            clear_terminal_graphics(&mut io::stdout(), true)?;
                         }
-                        ResolvedOpener::BuiltinSystem => Ok(()),
-                    };
-
-                    enable_terminal_modes()?;
-                    let target_label = if paths.len() == 1 {
-                        paths[0]
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| paths[0].display().to_string())
-                    } else {
-                        format!("{} items", paths.len())
-                    };
-                    if let Err(err) = run_result {
-                        app.status_message = Some(format!("Opener error: {err}"));
-                    } else if let Err(err) = app.load_directory(None) {
-                        app.status_message = Some(format!("Reload error: {err}"));
-                    } else {
-                        let verb = match opener {
-                            ResolvedOpener::BuiltinEdit => "Edited",
-                            _ => "Opened",
-                        };
-                        app.status_message = Some(format!("{verb} {target_label}"));
+                        match exit_behavior {
+                            ExitBehavior::Keep => {
+                                finalize_inline_exit(&mut terminal)?;
+                            }
+                            ExitBehavior::List => {
+                                app.prepare_list_on_exit();
+                                clear_inline_exit(&mut terminal)?;
+                            }
+                            ExitBehavior::Clear => {
+                                clear_inline_exit(&mut terminal)?;
+                            }
+                        }
+                        return Ok(QuitOutcome {
+                            change_dir,
+                            exit_behavior,
+                        });
                     }
+                    AppAction::RunOpener { opener, paths } => {
+                        if app.uses_kitty_graphics() {
+                            clear_terminal_graphics(&mut io::stdout(), true)?;
+                            app.handle_graphics_cleared();
+                        }
+                        let origin = terminal.get_frame().area().as_position();
+                        terminal.clear()?;
+                        terminal.set_cursor_position(origin)?;
+                        restore_terminal_modes()?;
 
-                    current_height = app.desired_inline_height();
-                    terminal = init_inline_terminal(current_height)?;
+                        if opener.is_blocking() {
+                            term_cwd::emit_cwd_osc_to_stdout(&app.current_dir);
+                            *emitted_cwd_osc = true;
+                        }
+
+                        let run_result = match opener {
+                            ResolvedOpener::BuiltinEdit => launch_editor(&paths, &app.current_dir),
+                            ResolvedOpener::Command { ref run, .. } => {
+                                openers::run_blocking_command(run, &paths, &app.current_dir)
+                            }
+                            ResolvedOpener::BuiltinSystem => Ok(()),
+                        };
+
+                        enable_terminal_modes()?;
+                        let target_label = if paths.len() == 1 {
+                            paths[0]
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| paths[0].display().to_string())
+                        } else {
+                            format!("{} items", paths.len())
+                        };
+                        if let Err(err) = run_result {
+                            app.status_message = Some(format!("Opener error: {err}"));
+                        } else if let Err(err) = app.load_directory(None) {
+                            app.status_message = Some(format!("Reload error: {err}"));
+                        } else {
+                            let verb = match opener {
+                                ResolvedOpener::BuiltinEdit => "Edited",
+                                _ => "Opened",
+                            };
+                            app.status_message = Some(format!("{verb} {target_label}"));
+                        }
+
+                        current_height = app.desired_inline_height();
+                        terminal = init_inline_terminal(current_height)?;
+                    }
+                    AppAction::None => {}
                 }
-                AppAction::None => {}
-            },
+            }
             Event::Mouse(mouse) => match mouse.kind {
-                MouseEventKind::ScrollUp => app.move_selection(-1),
-                MouseEventKind::ScrollDown => app.move_selection(1),
+                MouseEventKind::ScrollUp => {
+                    if app.input_mode == InputMode::Help {
+                        app.scroll_help(-1);
+                    } else {
+                        app.move_selection(-1);
+                    }
+                    needs_redraw = true;
+                }
+                MouseEventKind::ScrollDown => {
+                    if app.input_mode == InputMode::Help {
+                        app.scroll_help(1);
+                    } else {
+                        app.move_selection(1);
+                    }
+                    needs_redraw = true;
+                }
                 _ => {}
             },
-            Event::Resize(_, _) => {}
+            Event::Resize(_, _) => {
+                if app.uses_kitty_graphics() {
+                    clear_terminal_graphics(&mut io::stdout(), true)?;
+                    app.handle_graphics_cleared();
+                }
+                needs_redraw = true;
+            }
             _ => {}
         }
     }

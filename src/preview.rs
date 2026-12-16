@@ -608,33 +608,51 @@ fn worker_loop(
             let _ = Duration::from_millis(0);
         }
 
+        let req_picker = picker.clone();
         let opts = PreviewBuildOpts {
             show_hidden: req.show_hidden,
             ui_theme_name: req.ui_theme_name,
             is_light_theme: req.is_light_theme,
             pane_size: req.pane_size,
             config: &req.config,
-            picker: picker.as_deref(),
+            picker: req_picker.as_deref(),
         };
+        let mut cache_invalidated = false;
+        let mut shutdown_requested = false;
         let mut is_cancelled = || -> bool {
             if pending_cmd.is_some() {
                 return true;
             }
-            match cmd_rx.try_recv() {
-                Ok(cmd) => {
-                    pending_cmd = Some(cmd);
-                    true
+            loop {
+                match cmd_rx.try_recv() {
+                    Ok(cmd @ (WorkerCommand::Request(_) | WorkerCommand::Shutdown)) => {
+                        pending_cmd = Some(cmd);
+                        return true;
+                    }
+                    Ok(other) => {
+                        cache_invalidated = true;
+                        if !apply_control_cmd(other, &mut cache, &mut picker) {
+                            shutdown_requested = true;
+                            return true;
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => return true,
+                    Err(mpsc::TryRecvError::Empty) => return false,
                 }
-                Err(mpsc::TryRecvError::Disconnected) => true,
-                Err(mpsc::TryRecvError::Empty) => false,
             }
         };
         let Some(data) =
             build_preview_with_cancel(&req.entry, &mut identity_cache, &opts, &mut is_cancelled)
         else {
+            if shutdown_requested {
+                return;
+            }
             continue;
         };
-        if !matches!(data, PreviewData::Error(_)) {
+        if shutdown_requested {
+            return;
+        }
+        if !cache_invalidated && !matches!(data, PreviewData::Error(_)) {
             cache.put(cache_key, data.clone());
         }
 

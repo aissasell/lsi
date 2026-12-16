@@ -84,7 +84,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         (area, None)
     };
 
-    if app.side_pane != SidePane::None && area.width >= 60 {
+    if app.side_pane != SidePane::None && area.width >= 60 { // TODO Shift+L hides meta columns and doesn't reduce pane size
         let body_chunks = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
@@ -115,7 +115,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     if app.input_mode == InputMode::Help {
-        render_help_modal(frame, &theme, &app.keybinds, area);
+        render_help_modal(frame, app, &theme, area);
     } else if app.input_mode == InputMode::OpenWith {
         render_open_with_modal(frame, app, &theme, area);
     }
@@ -759,21 +759,25 @@ fn render_preview(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, show_
 
     #[cfg(feature = "image-preview")]
     if let PreviewData::Image { protocol, .. } = &app.preview_data {
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        if protocol.needs_placeholder(inner).is_some() {
-            let notice = Paragraph::new(Line::from(Span::styled(
-                "Resizing image…",
-                Style::default().fg(theme.muted),
-            )));
-            frame.render_widget(notice, inner);
-        } else {
-            frame.render_widget(
-                ratatui_image::Image::new(protocol).allow_clipping(true),
-                inner,
-            );
+        let hide_kitty_under_modal = app.uses_kitty_graphics()
+            && matches!(app.input_mode, InputMode::Help | InputMode::OpenWith);
+        if !hide_kitty_under_modal {
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            if protocol.needs_placeholder(inner).is_some() {
+                let notice = Paragraph::new(Line::from(Span::styled(
+                    "Resizing image…",
+                    Style::default().fg(theme.muted),
+                )));
+                frame.render_widget(notice, inner);
+            } else {
+                frame.render_widget(
+                    ratatui_image::Image::new(protocol).allow_clipping(true),
+                    inner,
+                );
+            }
+            return;
         }
-        return;
     }
 
     let lines: Vec<Line> = match &app.preview_data {
@@ -846,7 +850,7 @@ fn render_preview(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, show_
             }
         }
         #[cfg(feature = "image-preview")]
-        PreviewData::Image { .. } => unreachable!("handled cleanly above"),
+        PreviewData::Image { .. } => Vec::new(),
         PreviewData::Metadata { title, rows, note } => {
             let mut out = vec![Line::from(Span::styled(
                 title.clone(),
@@ -1204,7 +1208,8 @@ fn render_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, compac
     frame.render_widget(hints, rows[1]);
 }
 
-fn render_help_modal(frame: &mut Frame, theme: &Theme, kb: &Keybinds, area: Rect) {
+fn render_help_modal(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
+    let kb = &app.keybinds;
     let modal_width = 72_u16
         .min(area.width.saturating_sub(4))
         .max(area.width.min(20));
@@ -1396,19 +1401,38 @@ fn render_help_modal(frame: &mut Frame, theme: &Theme, kb: &Keybinds, area: Rect
         })
         .collect();
 
+    let inner_w = popup_area.width.saturating_sub(2).max(1);
+    let inner_h = popup_area.height.saturating_sub(2).max(1);
+    let total_lines: usize = lines
+        .iter()
+        .map(|l| l.width().max(1).div_ceil(usize::from(inner_w)))
+        .sum();
+    let title = format!(
+        " lsi Keybinds (press {} or {} to close, {} to quit) ",
+        Keybinds::primary_short(&kb.toggle_help),
+        Keybinds::primary_short(&kb.close_help),
+        Keybinds::primary_short(&kb.quit_cd),
+    );
+    app.set_help_scroll_bounds(total_lines, inner_h);
+
+    let mut block = Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.accent));
+
+    if total_lines > usize::from(inner_h) {
+        let max_scroll = total_lines.saturating_sub(usize::from(inner_h));
+        block = block.title_bottom(format!(
+            " ↑/↓ scroll ({}/{}) ",
+            usize::from(app.help_scroll) + 1,
+            max_scroll + 1
+        ));
+    }
+
     let modal = Paragraph::new(lines)
-        .block(
-            Block::default()
-                .title(format!(
-                    " lsi Keybinds (press {} or {} to close, {} to quit) ",
-                    Keybinds::primary_short(&kb.toggle_help),
-                    Keybinds::primary_short(&kb.close_help),
-                    Keybinds::primary_short(&kb.quit_cd),
-                ))
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(theme.accent)),
-        )
+        .block(block)
+        .scroll((app.help_scroll, 0))
         .wrap(Wrap { trim: false });
 
     frame.render_widget(modal, popup_area);
@@ -2374,6 +2398,32 @@ toggle_help = "F1"
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         let help_out = buffer_to_string(&terminal);
         assert!(help_out.contains("Toggle metadata pane"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn help_modal_scrolls_on_short_viewport() {
+        let base = std::env::temp_dir().join(format!("lsi_ui_help_scroll_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("a.txt"), "hi\n").unwrap();
+
+        let args = Args::try_parse_from(["lsi", base.to_str().unwrap()]).unwrap();
+        let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
+        app.handle_key(KeyEvent::from(KeyCode::Char('?')));
+
+        let backend = TestBackend::new(80, 12);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let top_out = buffer_to_string(&terminal);
+        assert!(top_out.contains("scroll (1/"));
+        assert!(!top_out.contains("Toggle help modal"));
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('G')));
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let bottom_out = buffer_to_string(&terminal);
+        assert!(bottom_out.contains("Toggle help modal"));
 
         let _ = fs::remove_dir_all(&base);
     }

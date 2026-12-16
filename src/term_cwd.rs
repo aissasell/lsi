@@ -31,12 +31,31 @@ fn clean_windows_path(raw: &str) -> String {
 }
 
 #[cfg_attr(windows, allow(dead_code))]
+fn sanitize_hostname(hostname: Option<&str>) -> &str {
+    match hostname.map(str::trim) {
+        Some(h)
+            if !h.is_empty()
+                && h.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_')) =>
+        {
+            h
+        }
+        _ => "",
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn sanitize_osc_param(raw: &str) -> String {
+    raw.chars().filter(|c| !c.is_control()).collect()
+}
+
+#[cfg_attr(windows, allow(dead_code))]
 fn format_osc7_unix(path_bytes: &[u8], hostname: Option<&str>, in_tmux: bool) -> String {
     let mut encoded = percent_encode_uri_bytes(path_bytes, false);
     if !encoded.starts_with('/') {
         encoded.insert(0, '/');
     }
-    let host = hostname.map(str::trim).unwrap_or("");
+    let host = sanitize_hostname(hostname);
     if in_tmux {
         format!("\x1bPtmux;\x1b\x1b]7;file://{host}{encoded}\x1b\x1b\\\x1b\\")
     } else {
@@ -47,10 +66,11 @@ fn format_osc7_unix(path_bytes: &[u8], hostname: Option<&str>, in_tmux: bool) ->
 #[cfg_attr(not(windows), allow(dead_code))]
 fn format_windows_cwd_sequences(raw_path: &str) -> String {
     let cleaned = clean_windows_path(raw_path);
+    let osc9_path = sanitize_osc_param(&cleaned);
     let forward = cleaned.replace('\\', "/");
     let encoded = percent_encode_uri_bytes(forward.as_bytes(), true);
     let leading_slash = if encoded.starts_with('/') { "" } else { "/" };
-    format!("\x1b]9;9;{cleaned}\x1b\\\x1b]7;file://{leading_slash}{encoded}\x1b\\")
+    format!("\x1b]9;9;{osc9_path}\x1b\\\x1b]7;file://{leading_slash}{encoded}\x1b\\")
 }
 
 #[cfg_attr(windows, allow(dead_code))]
@@ -159,5 +179,22 @@ mod tests {
         let output = String::from_utf8(buf).expect("valid utf8 osc sequence");
         assert!(output.contains("]7;file://"));
         assert!(output.ends_with('\x1b'.to_string().as_str()) || output.ends_with("\x1b\\"));
+    }
+
+    #[test]
+    fn sanitizes_malicious_hostnames_and_osc_control_chars() {
+        assert_eq!(
+            format_osc7_unix(b"/tmp/safe", Some("box\x1b]0;pwn\x07"), false),
+            "\x1b]7;file:///tmp/safe\x1b\\"
+        );
+        assert_eq!(
+            format_osc7_unix(b"/tmp/safe", Some("bad/host?q=1"), true),
+            "\x1bPtmux;\x1b\x1b]7;file:///tmp/safe\x1b\x1b\\\x1b\\"
+        );
+        let win_seq = format_windows_cwd_sequences("C:\\dir\x1b]0;pwn\x07\\sub\u{009c}");
+        assert_eq!(
+            win_seq,
+            "\x1b]9;9;C:\\dir]0;pwn\\sub\x1b\\\x1b]7;file:///C:/dir%1B%5D0%3Bpwn%07/sub%C2%9C\x1b\\"
+        );
     }
 }

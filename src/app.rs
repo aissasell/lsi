@@ -159,6 +159,9 @@ pub struct App {
     pub dirs_first: bool,
 
     pub input_mode: InputMode,
+    pub help_scroll: u16,
+    help_content_lines: u16,
+    help_viewport_height: u16,
     pub search_query: String,
     pub create_input: String,
     pub rename_input: String,
@@ -360,6 +363,9 @@ impl App {
             sort_reverse,
             dirs_first,
             input_mode: InputMode::Normal,
+            help_scroll: 0,
+            help_content_lines: 0,
+            help_viewport_height: 0,
             search_query: String::new(),
             create_input: String::new(),
             rename_input: String::new(),
@@ -480,6 +486,8 @@ impl App {
             worker.clear_cache();
         }
         self.all_entries = entries;
+        let present: HashSet<&Path> = self.all_entries.iter().map(|e| e.path.as_path()).collect();
+        self.selected_paths.retain(|p| present.contains(p.as_path()));
         self.refresh_visible_entries(preferred_name);
         self.update_side_pane(true);
         Ok(())
@@ -757,6 +765,7 @@ impl App {
         self.open_with_targets = targets;
         self.open_with_choices = choices;
         self.open_with_selected = 0;
+        self.clear_kitty_for_overlay();
         self.input_mode = InputMode::OpenWith;
     }
 
@@ -943,6 +952,7 @@ impl App {
         if len == 0 {
             self.input_mode = InputMode::Normal;
             self.open_with_targets.clear();
+            self.restore_kitty_after_overlay();
             return AppAction::None;
         }
 
@@ -953,6 +963,7 @@ impl App {
             self.open_with_targets.clear();
             self.open_with_choices.clear();
             self.open_with_selected = 0;
+            self.restore_kitty_after_overlay();
             return AppAction::None;
         }
 
@@ -982,7 +993,11 @@ impl App {
             self.open_with_selected = 0;
             self.input_mode = InputMode::Normal;
             self.selected_paths.clear();
-            return self.dispatch_opener(chosen, targets);
+            let action = self.dispatch_opener(chosen, targets);
+            if matches!(action, AppAction::None) {
+                self.restore_kitty_after_overlay();
+            }
+            return action;
         }
 
         if let KeyCode::Char(c @ '1'..='9') = key.code {
@@ -997,7 +1012,11 @@ impl App {
                     self.open_with_selected = 0;
                     self.input_mode = InputMode::Normal;
                     self.selected_paths.clear();
-                    return self.dispatch_opener(chosen, targets);
+                    let action = self.dispatch_opener(chosen, targets);
+                    if matches!(action, AppAction::None) {
+                        self.restore_kitty_after_overlay();
+                    }
+                    return action;
                 }
             }
         }
@@ -1038,6 +1057,7 @@ impl App {
             || Keybinds::matches(&self.keybinds.close_help, key)
         {
             self.input_mode = InputMode::Normal;
+            self.restore_kitty_after_overlay();
             return AppAction::None;
         }
         if Keybinds::matches(&self.keybinds.quit_cd, key) {
@@ -1052,7 +1072,60 @@ impl App {
         if Keybinds::matches(&self.keybinds.quit, key) {
             return self.quit_action(false);
         }
+        let page_step = i32::from(self.help_viewport_height.saturating_sub(1).max(1));
+        if Keybinds::matches(&self.keybinds.move_down, key)
+            || matches!(key.code, KeyCode::Down | KeyCode::Char('j'))
+        {
+            self.scroll_help(1);
+            return AppAction::None;
+        }
+        if Keybinds::matches(&self.keybinds.move_up, key)
+            || matches!(key.code, KeyCode::Up | KeyCode::Char('k'))
+        {
+            self.scroll_help(-1);
+            return AppAction::None;
+        }
+        if Keybinds::matches(&self.keybinds.page_down, key) || key.code == KeyCode::PageDown {
+            self.scroll_help(page_step);
+            return AppAction::None;
+        }
+        if Keybinds::matches(&self.keybinds.page_up, key) || key.code == KeyCode::PageUp {
+            self.scroll_help(-page_step);
+            return AppAction::None;
+        }
+        if Keybinds::matches(&self.keybinds.jump_top, key) || key.code == KeyCode::Home {
+            self.help_scroll = 0;
+            return AppAction::None;
+        }
+        if Keybinds::matches(&self.keybinds.jump_bottom, key) || key.code == KeyCode::End {
+            self.help_scroll = self.help_max_scroll();
+            return AppAction::None;
+        }
         AppAction::None
+    }
+
+    fn help_max_scroll(&self) -> u16 {
+        self.help_content_lines
+            .saturating_sub(self.help_viewport_height.max(1))
+    }
+
+    /// Updates help modal layout bounds and clamps `help_scroll` after terminal resizes.
+    pub fn set_help_scroll_bounds(&mut self, content_lines: usize, viewport_height: u16) {
+        self.help_content_lines = u16::try_from(content_lines).unwrap_or(u16::MAX);
+        self.help_viewport_height = viewport_height.max(1);
+        self.help_scroll = self.help_scroll.min(self.help_max_scroll());
+    }
+
+    /// Scrolls the help modal vertically within its valid content bounds.
+    pub fn scroll_help(&mut self, delta: i32) {
+        let max_scroll = self.help_max_scroll();
+        if delta >= 0 {
+            let step = u16::try_from(delta).unwrap_or(u16::MAX);
+            self.help_scroll = self.help_scroll.saturating_add(step).min(max_scroll);
+        } else {
+            let step = u16::try_from(delta.saturating_abs()).unwrap_or(u16::MAX);
+            self.help_scroll = self.help_scroll.saturating_sub(step);
+        }
     }
 
     fn handle_search_key(&mut self, key: KeyEvent) -> AppAction {
@@ -1357,6 +1430,8 @@ impl App {
                 }
             }
             NormalAction::ToggleHelp => {
+                self.help_scroll = 0;
+                self.clear_kitty_for_overlay();
                 self.input_mode = InputMode::Help;
                 AppAction::None
             }
@@ -1932,7 +2007,7 @@ impl App {
             let clamped = prev_idx.min(self.visible_entries.len() - 1);
             self.table_state.select(Some(clamped));
             self.remember_current_selection();
-            self.update_preview(true);
+            self.update_side_pane(true);
         }
     }
 
@@ -2015,12 +2090,33 @@ impl App {
     /// Clears cached preview graphics after terminal image storage has been purged (e.g., Kitty `d=A`).
     pub fn handle_graphics_cleared(&mut self) {
         self.clear_preview_cache();
-        #[cfg(feature = "image-preview")]
-        if matches!(self.preview_data, PreviewData::Image { .. }) {
+        if is_preview_image_data(&self.preview_data) {
             self.preview_data = PreviewData::Empty;
             if self.show_preview() {
                 self.update_preview(true);
             }
+        }
+    }
+
+    fn schedule_kitty_clear(&mut self) {
+        if self.uses_kitty_graphics {
+            self.pending_graphics_clear = true;
+            self.clear_preview_cache();
+            if is_preview_image_data(&self.preview_data) {
+                self.preview_data = PreviewData::Empty;
+            }
+        }
+    }
+
+    fn clear_kitty_for_overlay(&mut self) {
+        if self.uses_kitty_graphics && is_preview_image_data(&self.preview_data) {
+            self.schedule_kitty_clear();
+        }
+    }
+
+    fn restore_kitty_after_overlay(&mut self) {
+        if self.uses_kitty_graphics && self.show_preview() {
+            self.update_preview(true);
         }
     }
 
@@ -2133,6 +2229,7 @@ impl App {
         }
         let Some(selected) = self.selected_entry().cloned() else {
             self.preview_path = None;
+            self.schedule_kitty_clear();
             self.preview_data = PreviewData::Empty;
             self.preview_scroll = 0;
             self.preview_in_flight = false;
@@ -2146,6 +2243,9 @@ impl App {
         }
         if !same_path {
             self.preview_scroll = 0;
+        }
+        if is_preview_image_data(&self.preview_data) {
+            self.schedule_kitty_clear();
         }
 
         self.preview_path = Some(selected.path.clone());
@@ -2172,18 +2272,44 @@ impl App {
 
     /// Drains completed responses from the background preview worker, returning `true` if updated.
     pub fn poll_preview_results(&mut self) -> bool {
-        let Some(ref worker) = self.preview_worker else {
-            return false;
-        };
         let mut updated = false;
-        while let Ok(resp) = worker.try_recv() {
-            if resp.req_id != self.preview_req_id {
-                continue;
+        let mut disconnected = false;
+        if let Some(ref worker) = self.preview_worker {
+            loop {
+                match worker.try_recv() {
+                    Ok(resp) => {
+                        if resp.req_id != self.preview_req_id {
+                            continue;
+                        }
+                        if self.preview_path.as_ref() == Some(&resp.path) {
+                            if self.uses_kitty_graphics
+                                && is_preview_image_data(&self.preview_data)
+                                && !is_preview_image_data(&resp.data)
+                            {
+                                self.pending_graphics_clear = true;
+                                worker.clear_cache();
+                            }
+                            self.preview_data = resp.data;
+                            self.preview_in_flight = false;
+                            self.preview_started_at = None;
+                            updated = true;
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
             }
-            if self.preview_path.as_ref() == Some(&resp.path) {
-                self.preview_data = resp.data;
+        }
+        if disconnected {
+            self.preview_worker = None;
+            if self.preview_in_flight {
                 self.preview_in_flight = false;
                 self.preview_started_at = None;
+                self.preview_data =
+                    PreviewData::Error("Preview worker stopped unexpectedly".to_string());
                 updated = true;
             }
         }
@@ -2250,17 +2376,35 @@ impl App {
 
     /// Drains completed responses from the background metadata worker, returning `true` if updated.
     pub fn poll_metadata_results(&mut self) -> bool {
-        let Some(ref worker) = self.metadata_worker else {
-            return false;
-        };
         let mut updated = false;
-        while let Ok(resp) = worker.try_recv() {
-            if resp.req_id != self.metadata_req_id {
-                continue;
+        let mut disconnected = false;
+        if let Some(ref worker) = self.metadata_worker {
+            loop {
+                match worker.try_recv() {
+                    Ok(resp) => {
+                        if resp.req_id != self.metadata_req_id {
+                            continue;
+                        }
+                        if self.metadata_path.as_ref() == Some(&resp.path) {
+                            self.metadata_data = resp.data;
+                            self.metadata_in_flight = false;
+                            updated = true;
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
             }
-            if self.metadata_path.as_ref() == Some(&resp.path) {
-                self.metadata_data = resp.data;
+        }
+        if disconnected {
+            self.metadata_worker = None;
+            if self.metadata_in_flight {
                 self.metadata_in_flight = false;
+                self.metadata_data =
+                    MetadataData::Error("Metadata worker stopped unexpectedly".to_string());
                 updated = true;
             }
         }
@@ -2276,6 +2420,18 @@ impl App {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+}
+
+const fn is_preview_image_data(data: &PreviewData) -> bool {
+    #[cfg(feature = "image-preview")]
+    {
+        matches!(data, PreviewData::Image { .. })
+    }
+    #[cfg(not(feature = "image-preview"))]
+    {
+        let _ = data;
+        false
     }
 }
 
@@ -3770,6 +3926,104 @@ prepend_rules = [
         app.handle_key(KeyEvent::from(KeyCode::Char('m')));
         assert_eq!(app.side_pane, SidePane::None);
         assert!(matches!(app.metadata_data, MetadataData::Empty));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn navigating_directories_prunes_stale_selected_paths() {
+        let root = make_test_tree();
+        let nested = root.join("alpha_dir").join("inner.txt");
+        fs::write(&nested, "nested").unwrap();
+
+        let args = Args::try_parse_from(["lsi", root.to_str().unwrap()]).unwrap();
+        let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
+
+        // Select beta_dir while positioned on alpha_dir, then enter alpha_dir.
+        app.move_selection(1);
+        let beta_path = root.join("beta_dir");
+        app.handle_key(KeyEvent::from(KeyCode::Char(' ')));
+        assert!(app.selected_paths.contains(&beta_path));
+
+        // Navigating into alpha_dir drops selections from the previous directory.
+        app.select_first();
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(app.current_dir, root.join("alpha_dir"));
+        assert!(app.selected_paths.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deleting_entry_refreshes_metadata_pane_for_replacement_selection() {
+        let root = make_test_tree();
+        let trash_dir = root.join(".test_trash");
+
+        let args = Args::try_parse_from(["lsi", "--metadata", root.to_str().unwrap()]).unwrap();
+        let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
+        app.trash_dir_override = Some(trash_dir);
+
+        // Move past the first item to a second directory and trash it.
+        app.move_selection(1);
+        let removed_name = app.selected_entry().unwrap().name.clone();
+        assert_eq!(removed_name, "beta_dir");
+
+        app.handle_key(KeyEvent::from(KeyCode::Delete));
+        let current = app.selected_entry().unwrap();
+        assert_ne!(current.name, "beta_dir");
+        assert_eq!(app.metadata_path.as_ref(), Some(&current.path));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn help_modal_scrolls_and_resets_and_kitty_clears_on_overlay() {
+        let root = make_test_tree();
+        let args = Args::try_parse_from(["lsi", "--preview", root.to_str().unwrap()]).unwrap();
+        let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
+
+        #[cfg(feature = "image-preview")]
+        {
+            if let Some(picker) =
+                crate::preview::create_image_picker(ImageProtocol::Halfblocks, false)
+            {
+                let dyn_img = image::DynamicImage::new_rgba8(2, 2);
+                app.preview_data = crate::preview::encode_image_for_pane(
+                    dyn_img,
+                    2,
+                    2,
+                    "PNG".to_string(),
+                    &picker,
+                    (10, 10),
+                );
+                app.uses_kitty_graphics = true;
+            }
+        }
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('?')));
+        assert_eq!(app.input_mode, InputMode::Help);
+        #[cfg(feature = "image-preview")]
+        if app.uses_kitty_graphics {
+            assert!(app.take_pending_graphics_clear());
+        }
+
+        app.set_help_scroll_bounds(30, 10);
+        app.handle_key(KeyEvent::from(KeyCode::Char('j')));
+        assert_eq!(app.help_scroll, 1);
+        app.handle_key(KeyEvent::from(KeyCode::PageDown));
+        assert_eq!(app.help_scroll, 10);
+        app.handle_key(KeyEvent::from(KeyCode::Char('G')));
+        assert_eq!(app.help_scroll, 20);
+        app.handle_key(KeyEvent::from(KeyCode::Char('g')));
+        assert_eq!(app.help_scroll, 0);
+
+        // Re-opening Help resets scroll position
+        app.handle_key(KeyEvent::from(KeyCode::Char('j')));
+        assert_eq!(app.help_scroll, 1);
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(app.input_mode, InputMode::Normal);
+        app.handle_key(KeyEvent::from(KeyCode::Char('?')));
+        assert_eq!(app.help_scroll, 0);
 
         let _ = fs::remove_dir_all(&root);
     }
