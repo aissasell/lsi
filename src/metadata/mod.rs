@@ -15,7 +15,6 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, Local};
 use lru::LruCache;
 
 pub use config::{
@@ -960,7 +959,9 @@ fn format_explicit_time(time: Option<SystemTime>) -> String {
     let Some(sys) = time else {
         return "-".to_string();
     };
-    let local: DateTime<Local> = sys.into();
+    let Some(local) = crate::fs_entry::system_time_to_local(sys) else {
+        return "-".to_string();
+    };
     local.format("%Y-%m-%d %H:%M").to_string()
 }
 

@@ -486,8 +486,12 @@ impl<'a> Ole2Container<'a> {
         }
         let mut out = Vec::new();
         let mut sid = start_sid;
+        let mut visited = HashSet::new();
         let max_hops = fat.len().min(limit / sector_size + 2);
         for _ in 0..max_hops {
+            if !visited.insert(sid) {
+                break;
+            }
             let Some(sec) = Self::raw_sector(data, sector_size, sid) else {
                 break;
             };
@@ -516,9 +520,10 @@ impl<'a> Ole2Container<'a> {
         if entry.size < u64::from(self.mini_cutoff) && !self.mini_stream.is_empty() {
             let mut out = Vec::with_capacity(target_len);
             let mut sid = entry.start_sector;
+            let mut visited = HashSet::new();
             let max_hops = self.mini_fat.len().min(target_len / self.mini_sector_size + 2);
             for _ in 0..max_hops {
-                if sid == END_OF_CHAIN || sid == FREE_SECT {
+                if sid == END_OF_CHAIN || sid == FREE_SECT || !visited.insert(sid) {
                     break;
                 }
                 let Some(off) = (sid as usize).checked_mul(self.mini_sector_size) else {

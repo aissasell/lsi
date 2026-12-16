@@ -27,6 +27,19 @@ contents:
     type: doc
 
 overrides:
+  deb:
+    suggests:
+      - ffmpegthumbnailer
+      - ffmpeg
+      - wl-clipboard
+      - xclip
+      - xsel
+  rpm:
+    suggests:
+      - ffmpegthumbnailer
+      - wl-clipboard
+      - xclip
+      - xsel
   archlinux:
     depends:
       - gcc-libs

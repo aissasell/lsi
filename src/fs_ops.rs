@@ -149,13 +149,24 @@ pub fn move_to_trash(path: &Path) -> Result<PathBuf> {
     move_to_trash_in(path, &trash_dir)
 }
 
+fn create_dir_all_private(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
 /// Moves `path` to the specified FreeDesktop.org `trash_dir` (`files/` + `info/*.trashinfo`).
 pub fn move_to_trash_in(path: &Path, trash_dir: &Path) -> Result<PathBuf> {
     let files_dir = trash_dir.join("files");
     let info_dir = trash_dir.join("info");
-    fs::create_dir_all(&files_dir)
+    create_dir_all_private(&files_dir)
         .with_context(|| format!("Failed to create '{}'", files_dir.display()))?;
-    fs::create_dir_all(&info_dir)
+    create_dir_all_private(&info_dir)
         .with_context(|| format!("Failed to create '{}'", info_dir.display()))?;
 
     let abs_parent = match path.parent() {
@@ -189,11 +200,14 @@ pub fn move_to_trash_in(path: &Path, trash_dir: &Path) -> Result<PathBuf> {
             let cand_info = info_dir.join(format!("{cand_name}.trashinfo"));
 
             if fs::symlink_metadata(&cand_file).is_err() {
-                match OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&cand_info)
+                let mut opts = OpenOptions::new();
+                opts.write(true).create_new(true);
+                #[cfg(unix)]
                 {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.mode(0o600);
+                }
+                match opts.open(&cand_info) {
                     Ok(mut info_file) => {
                         let encoded_path = percent_encode_path(&orig_abs);
                         let deletion_date = Local::now().format("%Y-%m-%dT%H:%M:%S");
@@ -266,7 +280,14 @@ pub fn create_entry(parent_dir: &Path, raw_input: &str) -> Result<PathBuf> {
     }
 
     if is_dir {
-        fs::create_dir_all(&target)
+        if let Some(parent) = target.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).with_context(|| {
+                    format!("Failed to create parent directory for {}", target.display())
+                })?;
+            }
+        }
+        fs::create_dir(&target)
             .with_context(|| format!("Failed to create directory {}", target.display()))?;
     } else {
         if let Some(parent) = target.parent() {
@@ -621,6 +642,29 @@ mod tests {
         let trashed2 = move_to_trash_in(&file2, &trash_dir).unwrap();
         assert_eq!(trashed2, trash_dir.join("files/my file.1.txt"));
         assert!(trash_dir.join("info/my file.1.txt.trashinfo").is_file());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let files_mode = fs::metadata(trash_dir.join("files"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            let info_dir_mode = fs::metadata(trash_dir.join("info"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            let info_file_mode = fs::metadata(trash_dir.join("info/my file.txt.trashinfo"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(files_mode & 0o077, 0);
+            assert_eq!(info_dir_mode & 0o077, 0);
+            assert_eq!(info_file_mode & 0o177, 0);
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

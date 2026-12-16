@@ -992,3 +992,74 @@ fn special_file_fifo_is_classified_as_binary_and_non_blocking() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[cfg(feature = "rich-metadata")]
+#[test]
+fn pdf_key_delimiters_ignore_prefix_keys_and_partial_token_names() {
+    let dir = make_temp_dir("pdf-delim");
+    let pdf_path = dir.join("delim.pdf");
+    let pdf = b"%PDF-1.6\n\
+1 0 obj\n\
+<< /TitleFont (IgnoredFont) /Title (Real Title) >>\n\
+endobj\n\
+trailer\n\
+<< /Info 1 0 R >>\n\
+%%EOF\n";
+    fs::write(&pdf_path, pdf).unwrap();
+
+    let meta = pdf::read_pdf_metadata(&pdf_path, 1024 * 1024).expect("PDF parsed");
+    assert_eq!(meta.title.as_deref(), Some("Real Title"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ole2_cyclic_fat_chain_terminates_without_duplicating_sectors() {
+    let dir = make_temp_dir("ole2-fat-cycle");
+    const END: u32 = 0xFFFF_FFFE;
+    const FREE: u32 = 0xFFFF_FFFF;
+
+    // 512-byte sectors: sec 0 = FAT, sec 1 = Dir, sec 2 & 3 = cyclic WordDocument chain (2 -> 3 -> 2)
+    let mut fat = vec![FREE; 128];
+    fat[0] = 0xFFFF_FFFD;
+    fat[1] = END;
+    fat[2] = 3;
+    fat[3] = 2;
+
+    let mut dir_sec = vec![0_u8; 512];
+    dir_sec[..128].copy_from_slice(&make_ole2_dir_entry("Root Entry", 5, END, 0));
+    dir_sec[128..256].copy_from_slice(&make_ole2_dir_entry(
+        "WordDocument",
+        2,
+        2,
+        64 * 1024, // claims 64 KiB, but cycle only has 2 unique sectors (1024 bytes)
+    ));
+
+    let mut out = vec![0_u8; 512];
+    out[0..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+    out[30..32].copy_from_slice(&9_u16.to_le_bytes());
+    out[32..34].copy_from_slice(&6_u16.to_le_bytes());
+    out[44..48].copy_from_slice(&1_u32.to_le_bytes());
+    out[48..52].copy_from_slice(&1_u32.to_le_bytes());
+    out[56..60].copy_from_slice(&0_u32.to_le_bytes());
+    out[60..64].copy_from_slice(&END.to_le_bytes());
+    out[68..72].copy_from_slice(&END.to_le_bytes());
+    for i in 0..109 {
+        let val = if i == 0 { 0_u32 } else { FREE };
+        out[76 + i * 4..80 + i * 4].copy_from_slice(&val.to_le_bytes());
+    }
+    for word in fat {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    out.extend_from_slice(&dir_sec);
+    out.extend_from_slice(&vec![0x11_u8; 512]); // sec 2
+    out.extend_from_slice(&vec![0x22_u8; 512]); // sec 3
+
+    let cyc_path = dir.join("cycle.doc");
+    fs::write(&cyc_path, &out).unwrap();
+    let meta = document::read_document_metadata(&cyc_path, DocumentFormat::Doc, 1024 * 1024)
+        .expect("cyclic FAT terminates cleanly");
+    assert_eq!(meta.security, "Encrypted (Password Required)");
+
+    let _ = fs::remove_dir_all(&dir);
+}

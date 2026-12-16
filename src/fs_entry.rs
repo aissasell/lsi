@@ -407,6 +407,24 @@ pub fn format_size(bytes: u64, is_dir: bool) -> (String, &'static str) {
     (num, UNITS[unit_idx])
 }
 
+/// Converts a `SystemTime` into a local `DateTime` without panicking on out-of-range values.
+pub fn system_time_to_local(sys: SystemTime) -> Option<DateTime<Local>> {
+    let (secs, nanos) = match sys.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => (i64::try_from(d.as_secs()).ok()?, d.subsec_nanos()),
+        Err(err) => {
+            let d = err.duration();
+            let sub = d.subsec_nanos();
+            let secs = i64::try_from(d.as_secs()).ok()?;
+            if sub == 0 {
+                (secs.checked_neg()?, 0)
+            } else {
+                (secs.checked_neg()?.checked_sub(1)?, 1_000_000_000 - sub)
+            }
+        }
+    };
+    DateTime::from_timestamp(secs, nanos).map(|utc| utc.with_timezone(&Local))
+}
+
 /// Formats a modification timestamp using human-readable relative phrasing for
 /// recent times (up to 5 days) and `eza`-style dates beyond 5 days:
 /// - `< 1 min`: `less than min`
@@ -428,7 +446,9 @@ fn format_time_relative_to(time: Option<SystemTime>, now: SystemTime) -> String 
     let Some(sys_time) = time else {
         return "-".to_string();
     };
-    let local: DateTime<Local> = sys_time.into();
+    let Some(local) = system_time_to_local(sys_time) else {
+        return "-".to_string();
+    };
 
     let Ok(elapsed) = now.duration_since(sys_time) else {
         return local.format("%e %b  %Y").to_string();
@@ -590,10 +610,17 @@ mod tests {
         assert_eq!(format_time_relative_to(Some(future), now), expected_future);
 
         // Public format_time on UNIX_EPOCH matches local `%e %b  %Y`
-        let epoch_local: DateTime<Local> = UNIX_EPOCH.into();
+        let epoch_local = system_time_to_local(UNIX_EPOCH).unwrap();
         let expected_epoch = epoch_local.format("%e %b  %Y").to_string();
         assert_eq!(expected_epoch.len(), 12);
         assert_eq!(format_time(Some(UNIX_EPOCH)), expected_epoch);
+
+        // Pre-epoch and out-of-range extreme future timestamps do not panic.
+        let pre_epoch = UNIX_EPOCH - Duration::from_millis(1_250);
+        assert!(system_time_to_local(pre_epoch).is_some());
+        if let Some(far_future) = UNIX_EPOCH.checked_add(Duration::from_secs(100_000_000_000_000)) {
+            assert_eq!(format_time_relative_to(Some(far_future), now), "-");
+        }
     }
 
     #[test]

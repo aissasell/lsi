@@ -36,8 +36,32 @@ EOF
   esac
 done
 
+tmp_files=""
+cleanup_tmp() {
+  for f in $tmp_files; do
+    rm -f "$f"
+  done
+}
+trap 'cleanup_tmp' EXIT
+trap 'cleanup_tmp; exit 129' HUP
+trap 'cleanup_tmp; exit 130' INT
+trap 'cleanup_tmp; exit 143' TERM
+
+make_tmp() {
+  tmp_path="$(mktemp)"
+  tmp_files="${tmp_files} ${tmp_path}"
+  printf '%s\n' "$tmp_path"
+}
+
 have_cmd() {
   command -v "$1" >/dev/null 2>&1
+}
+
+is_supported_linux_repo_arch() {
+  case "${1:-}" in
+  x86_64 | amd64 | aarch64 | arm64) return 0 ;;
+  *) return 1 ;;
+  esac
 }
 
 run_priv() {
@@ -62,14 +86,42 @@ warn_if_local_shadows() {
 
 install_standalone() {
   printf 'Installing standalone lsi binary (~/.local/bin)...\n'
+  tmp_installer="$(make_tmp)"
   if have_cmd curl; then
-    curl --proto '=https' --tlsv1.2 -LsSf "$STANDALONE_INSTALLER_URL" | sh
+    curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp_installer" "$STANDALONE_INSTALLER_URL"
   elif have_cmd wget; then
-    wget -qO- "$STANDALONE_INSTALLER_URL" | sh
+    wget --https-only --secure-protocol=TLSv1_2 -qO "$tmp_installer" "$STANDALONE_INSTALLER_URL"
   else
     printf 'Error: curl or wget is required to install lsi.\n' >&2
     exit 1
   fi
+  if [ ! -s "$tmp_installer" ]; then
+    printf 'Error: downloaded installer from %s is empty.\n' "$STANDALONE_INSTALLER_URL" >&2
+    exit 1
+  fi
+  sh "$tmp_installer"
+}
+
+extract_valid_fpr() {
+  gpg --show-keys --with-colons "$1" 2>/dev/null | awk -F: '/^fpr:/ && length($10) == 40 && $10 ~ /^[0-9A-Fa-f]+$/ {print toupper($10); exit}'
+}
+
+verify_key_fingerprint() {
+  key_file="$1"
+  source_url="$2"
+  key_fpr="$(extract_valid_fpr "$key_file")"
+  if [ -z "$key_fpr" ]; then
+    printf 'Error: failed to read valid 40-hex GPG fingerprint from %s.\n' "$source_url" >&2
+    exit 1
+  fi
+  if [ -n "${LSI_GPG_FINGERPRINT:-}" ]; then
+    expected_fpr="$(printf '%s' "$LSI_GPG_FINGERPRINT" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+    if [ "$key_fpr" != "$expected_fpr" ]; then
+      printf 'Error: GPG fingerprint mismatch (expected %s, got %s).\n' "$expected_fpr" "$key_fpr" >&2
+      exit 1
+    fi
+  fi
+  printf '%s\n' "$key_fpr"
 }
 
 install_fedora_copr() {
@@ -82,12 +134,12 @@ install_fedora_copr() {
 install_debian_apt() {
   printf 'Detected Debian/Ubuntu; configuring APT repository and installing lsi via apt...\n'
   run_priv install -d -m 0755 /etc/apt/keyrings
-  tmp_gpg="$(mktemp)"
-  trap 'rm -f "$tmp_gpg"' EXIT HUP INT TERM
-  curl -fsSL "$APT_PUBKEY_URL" | gpg --dearmor --yes -o "$tmp_gpg"
+  tmp_key="$(make_tmp)"
+  tmp_gpg="$(make_tmp)"
+  curl --proto '=https' --tlsv1.2 -fsSL "$APT_PUBKEY_URL" -o "$tmp_key"
+  verify_key_fingerprint "$tmp_key" "$APT_PUBKEY_URL" >/dev/null
+  gpg --batch --yes --dearmor -o "$tmp_gpg" "$tmp_key"
   run_priv install -m 0644 "$tmp_gpg" /etc/apt/keyrings/aissasell.gpg
-  rm -f "$tmp_gpg"
-  trap - EXIT HUP INT TERM
 
   if [ "$(id -u)" -eq 0 ]; then
     printf '%s\n' "$APT_REPO_LINE" >/etc/apt/sources.list.d/aissasell.list
@@ -102,20 +154,12 @@ install_debian_apt() {
 
 install_arch_pacman() {
   printf 'Detected Arch Linux; configuring Pacman repository [aissasell] and installing lsi via pacman...\n'
-  tmp_key="$(mktemp)"
-  trap 'rm -f "$tmp_key"' EXIT HUP INT TERM
-  curl -fsSL "$ARCH_PUBKEY_URL" -o "$tmp_key"
-
-  key_fpr="$(gpg --show-keys --with-colons "$tmp_key" 2>/dev/null | awk -F: '/^fpr:/ {print $10; exit}')"
-  if [ -z "$key_fpr" ]; then
-    printf 'Error: failed to read GPG key fingerprint from %s.\n' "$ARCH_PUBKEY_URL" >&2
-    exit 1
-  fi
+  tmp_key="$(make_tmp)"
+  curl --proto '=https' --tlsv1.2 -fsSL "$ARCH_PUBKEY_URL" -o "$tmp_key"
+  key_fpr="$(verify_key_fingerprint "$tmp_key" "$ARCH_PUBKEY_URL")"
 
   run_priv pacman-key --add "$tmp_key"
   run_priv pacman-key --lsign-key "$key_fpr"
-  rm -f "$tmp_key"
-  trap - EXIT HUP INT TERM
 
   if ! grep -q '^\[aissasell\]' /etc/pacman.conf 2>/dev/null; then
     if [ "$(id -u)" -eq 0 ]; then
@@ -125,8 +169,14 @@ install_arch_pacman() {
     fi
   fi
 
-  run_priv pacman -Syu --noconfirm lsi
-  warn_if_local_shadows
+  if [ -r /dev/tty ]; then
+    printf 'Configured [aissasell] repository. Running interactive pacman upgrade/install...\n'
+    run_priv pacman -Syu lsi </dev/tty
+    warn_if_local_shadows
+  else
+    printf '\nConfigured [aissasell] repository and trusted signing key.\n'
+    printf 'Run `sudo pacman -Syu lsi` in an interactive terminal to install lsi safely.\n'
+  fi
 }
 
 if [ "$force_standalone" -eq 1 ]; then
@@ -135,6 +185,7 @@ if [ "$force_standalone" -eq 1 ]; then
 fi
 
 os_name="$(uname -s 2>/dev/null || printf 'unknown')"
+arch_name="$(uname -m 2>/dev/null || printf 'unknown')"
 if [ "$os_name" = "Linux" ] && [ -r /etc/os-release ] && can_elevate; then
   distro_id=""
   distro_like=""
@@ -157,13 +208,13 @@ if [ "$os_name" = "Linux" ] && [ -r /etc/os-release ] && can_elevate; then
 
   case " $distro_id $distro_like " in
   *" debian "* | *" ubuntu "*)
-    if have_cmd apt-get && have_cmd gpg && have_cmd curl; then
+    if is_supported_linux_repo_arch "$arch_name" && have_cmd apt-get && have_cmd gpg && have_cmd curl; then
       install_debian_apt
       exit 0
     fi
     ;;
   *" arch "* | *" archlinux "*)
-    if [ ! -e /etc/steamos-release ] && have_cmd pacman && have_cmd pacman-key && have_cmd gpg && have_cmd curl; then
+    if is_supported_linux_repo_arch "$arch_name" && [ ! -e /etc/steamos-release ] && have_cmd pacman && have_cmd pacman-key && have_cmd gpg && have_cmd curl; then
       install_arch_pacman
       exit 0
     fi

@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           lsi
-Version:        1.4.0
+Version:        1.9.0
 Release:        1%{?dist}
 Summary:        An interactive eza-like terminal file explorer with Nerd Fonts and themes
 
@@ -13,6 +13,10 @@ Source1:        %{name}-%{version}-vendor.tar.xz
 BuildRequires:  cargo
 BuildRequires:  rust >= 1.88
 BuildRequires:  gcc
+Suggests:       ffmpegthumbnailer
+Suggests:       wl-clipboard
+Suggests:       xclip
+Suggests:       xsel
 
 %description
 lsi is an interactive eza-inspired terminal file explorer written in Rust.

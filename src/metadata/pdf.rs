@@ -171,8 +171,9 @@ fn parse_pdf_bytes(
             .map(Vec::as_slice)
             .chain(obj_streams.values().map(Vec::as_slice))
         {
-            if is_pages_node(body) {
-                if let Some(c) = find_int_value(body, b"/Count") {
+            let dict = find_subslice(body, b"stream").map_or(body, |s| &body[..s]);
+            if is_pages_node(dict) {
+                if let Some(c) = find_int_value(dict, b"/Count") {
                     best_count = Some(best_count.map_or(c, |prev| prev.max(c)));
                 }
             }
@@ -481,11 +482,25 @@ fn is_pages_node(body: &[u8]) -> bool {
 
 #[cfg(feature = "rich-metadata")]
 fn contains_token_pair(data: &[u8], key: &[u8], val: &[u8]) -> bool {
-    let Some(rel) = find_subslice(data, key) else {
-        return false;
-    };
-    let rest = skip_ws(&data[rel + key.len()..]);
-    rest.starts_with(val)
+    let mut pos = 0_usize;
+    while let Some(rel) = find_subslice(&data[pos..], key) {
+        let after_key = pos + rel + key.len();
+        if data
+            .get(after_key)
+            .is_some_and(|&b| b.is_ascii_whitespace() || b == b'/')
+        {
+            let rest = skip_ws(&data[after_key..]);
+            if rest.starts_with(val)
+                && rest
+                    .get(val.len())
+                    .is_none_or(|&b| b.is_ascii_whitespace() || b == b'/' || b == b'>' || b == b']')
+            {
+                return true;
+            }
+        }
+        pos = after_key;
+    }
+    false
 }
 
 #[cfg(feature = "rich-metadata")]
@@ -566,15 +581,25 @@ fn parse_info_dict(body: &[u8]) -> ExtractedFields {
 
 #[cfg(feature = "rich-metadata")]
 fn find_pdf_string(body: &[u8], key: &[u8]) -> Option<String> {
-    let rel = find_subslice(body, key)?;
-    let rest = skip_ws(&body[rel + key.len()..]);
-    if rest.starts_with(b"(") {
-        parse_pdf_literal_string(&rest[1..])
-    } else if rest.starts_with(b"<") && !rest.starts_with(b"<<") {
-        parse_pdf_hex_string(&rest[1..])
-    } else {
-        None
+    let mut pos = 0_usize;
+    while let Some(rel) = find_subslice(&body[pos..], key) {
+        let after_key = pos + rel + key.len();
+        if body
+            .get(after_key)
+            .is_some_and(|&b| b.is_ascii_whitespace() || b == b'(' || b == b'<')
+        {
+            let rest = skip_ws(&body[after_key..]);
+            if rest.starts_with(b"(") {
+                return parse_pdf_literal_string(&rest[1..]);
+            }
+            if rest.starts_with(b"<") && !rest.starts_with(b"<<") {
+                return parse_pdf_hex_string(&rest[1..]);
+            }
+            return None;
+        }
+        pos = after_key;
     }
+    None
 }
 
 #[cfg(feature = "rich-metadata")]
