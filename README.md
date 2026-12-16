@@ -87,7 +87,7 @@ lsi -la                # show hidden files and full metadata
 lsi -l --preview -n 25 # open with the preview pane, max 25 rows
 ```
 
-Press `?` inside `lsi` to view active keybindings, run `lsi --help` for CLI flags, `lsi --version` (`-V`) to check for newer releases, or `lsi --update` to self-update standalone installs cleanly.
+Press `?` inside `lsi` to view and scroll active keybindings (`j`/`k`, arrows, PageUp/PageDown, or mouse wheel), run `lsi --help` for CLI flags, `lsi --version` (`-V`) to check for newer releases, or `lsi --update` to self-update standalone installs cleanly.
 
 ## Documentation
 
