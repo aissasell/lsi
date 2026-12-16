@@ -566,7 +566,7 @@ fn parse_color_str(raw: &str) -> Result<Color> {
 }
 
 fn parse_hex_rgb(hex: &str) -> Result<Color> {
-    if hex.len() != 6 {
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         bail!("Expected 6-digit hex color, got '#{hex}'");
     }
     let r = u8::from_str_radix(&hex[0..2], 16)
@@ -711,7 +711,7 @@ impl Theme {
     /// Returns `true` when the palette background has light luminance.
     pub const fn is_light(&self) -> bool {
         match self.bg {
-            Color::Rgb(r, g, b) => (r as u16 * 299 + g as u16 * 587 + b as u16 * 114) / 1000 > 140,
+            Color::Rgb(r, g, b) => (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000 > 140,
             Color::White | Color::Gray | Color::LightYellow | Color::LightCyan => true,
             _ => false,
         }
@@ -989,5 +989,18 @@ mod tests {
         .unwrap();
         assert_eq!(named.message_success, Color::Green);
         assert_eq!(named.message_alert, Color::LightRed);
+    }
+
+    #[test]
+    fn is_light_handles_bright_rgb_without_overflow_and_rejects_multibyte_hex() {
+        assert!(ThemeName::SolarizedLight.palette().is_light());
+        assert!(!ThemeName::EzaDark.palette().is_light());
+
+        let mut white_theme = ThemeName::EzaDark.palette();
+        white_theme.bg = Color::Rgb(255, 255, 255);
+        assert!(white_theme.is_light());
+
+        // 6 UTF-8 bytes ("a🎉b" = 1 + 4 + 1) must error cleanly rather than panicking on slice boundaries.
+        assert!(parse_color_str("#a🎉b").is_err());
     }
 }

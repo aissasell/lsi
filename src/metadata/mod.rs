@@ -5,7 +5,7 @@ mod pdf;
 #[cfg(test)]
 mod tests;
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::Read;
 use std::num::NonZeroUsize;
 #[cfg(unix)]
@@ -311,6 +311,9 @@ pub fn classify_entry(entry: &FileEntry, cfg: &MetadataConfig) -> FileKind {
     if entry.is_dir {
         return FileKind::Directory;
     }
+    if fs::metadata(&entry.path).is_ok_and(|meta| !meta.is_file()) {
+        return FileKind::Binary;
+    }
 
     let ext = entry.extension.to_ascii_lowercase();
     if is_metadata_image_extension(&ext) {
@@ -406,7 +409,15 @@ pub fn collect_metadata_full(
             }
         }
         FileKind::Pdf if cfg.pdf.any_enabled() => {
-            append_pdf_rows(entry, &cfg.pdf, runtime_cfg.max_file_bytes, &mut rows);
+            if !append_pdf_rows(
+                entry,
+                &cfg.pdf,
+                runtime_cfg.max_file_bytes,
+                is_cancelled,
+                &mut rows,
+            ) {
+                return None;
+            }
         }
         FileKind::Document(fmt) if cfg.document.any_enabled() => {
             append_document_rows(entry, fmt, &cfg.document, runtime_cfg.max_file_bytes, &mut rows);
@@ -544,7 +555,7 @@ fn append_text_rows(entry: &FileEntry, cfg: &MetadataTextConfig, rows: &mut Vec<
     if !cfg.any_enabled() {
         return;
     }
-    let Ok(file) = File::open(&entry.path) else {
+    let Ok(file) = crate::fs_ops::open_regular_file(&entry.path) else {
         return;
     };
     let mut buf = Vec::new();
@@ -687,10 +698,15 @@ fn append_pdf_rows(
     entry: &FileEntry,
     cfg: &MetadataPdfConfig,
     max_file_bytes: u64,
+    is_cancelled: &mut dyn FnMut() -> bool,
     rows: &mut Vec<MetadataRow>,
-) {
-    let Some(pdf) = pdf::read_pdf_metadata(&entry.path, max_file_bytes) else {
-        return;
+) -> bool {
+    let Some(pdf_opt) = pdf::read_pdf_metadata_cancellable(&entry.path, max_file_bytes, is_cancelled)
+    else {
+        return false;
+    };
+    let Some(pdf) = pdf_opt else {
+        return true;
     };
     if cfg.version {
         if let Some(ver) = pdf.version {
@@ -745,6 +761,7 @@ fn append_pdf_rows(
             rows.push(MetadataRow::plain("Source", src.as_str()));
         }
     }
+    true
 }
 
 fn append_document_rows(
@@ -884,7 +901,7 @@ fn is_metadata_image_extension(ext: &str) -> bool {
 }
 
 fn looks_like_text(path: &Path) -> bool {
-    let Ok(file) = File::open(path) else {
+    let Ok(file) = crate::fs_ops::open_regular_file(path) else {
         return false;
     };
     let mut buf = [0_u8; 1024];

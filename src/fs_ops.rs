@@ -1,10 +1,38 @@
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use chrono::Local;
+
+/// Opens `path` only if it refers to a regular file, avoiding blocking on FIFOs or device nodes.
+pub fn open_regular_file(path: &Path) -> io::Result<File> {
+    let meta = fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+
+    let file = opts.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(file)
+}
 
 /// Returns a collision-free destination path inside `dest_dir` for `file_name`.
 pub fn unique_destination(dest_dir: &Path, file_name: &OsStr) -> PathBuf {
@@ -376,6 +404,14 @@ fn copy_path_recursive(src: &Path, dest: &Path) -> Result<()> {
         return Ok(());
     }
 
+    if !file_type.is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("Cannot copy special file: {}", src.display()),
+        )
+        .into());
+    }
+
     fs::copy(src, dest).with_context(|| {
         format!(
             "Failed to copy '{}' to '{}'",
@@ -694,6 +730,26 @@ mod tests {
                 "expected error for invalid rename {invalid:?}"
             );
         }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_regular_file_and_copy_reject_fifos_without_blocking() {
+        let root = make_temp_dir("fifo-guard");
+        let fifo = root.join("pipe.fifo");
+        let dest_dir = root.join("dest");
+        fs::create_dir_all(&dest_dir).unwrap();
+
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: `c_path` is a valid NUL-terminated path in an existing directory.
+        let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+        assert_eq!(rc, 0, "mkfifo failed: {}", io::Error::last_os_error());
+
+        let err = open_regular_file(&fifo).expect_err("FIFO open must be rejected");
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        assert!(copy_entry(&fifo, &dest_dir).is_err());
 
         let _ = fs::remove_dir_all(&root);
     }

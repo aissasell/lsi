@@ -1,4 +1,6 @@
-use std::fs::File;
+use std::fs;
+#[cfg(feature = "image-preview")]
+use std::io::BufReader;
 use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -780,6 +782,13 @@ fn build_preview_with_cancel(
         });
     }
 
+    if fs::metadata(&entry.path).is_ok_and(|meta| !meta.is_file()) {
+        return Some(PreviewData::Binary {
+            size: entry.size,
+            detail: Some("Special file (not previewed)".to_string()),
+        });
+    }
+
     #[cfg(feature = "image-preview")]
     if opts.config.image_preview
         && opts.config.image_protocol != ImageProtocol::Off
@@ -799,8 +808,14 @@ fn build_preview_with_cancel(
         return build_video_preview(entry, opts, is_cancelled);
     }
 
-    let mut file = match File::open(&entry.path) {
+    let mut file = match crate::fs_ops::open_regular_file(&entry.path) {
         Ok(f) => f,
+        Err(err) if err.kind() == io::ErrorKind::InvalidInput => {
+            return Some(PreviewData::Binary {
+                size: entry.size,
+                detail: Some("Special file (not previewed)".to_string()),
+            });
+        }
         Err(err) => return Some(PreviewData::Error(format!("Cannot read file: {err}"))),
     };
 
@@ -897,20 +912,31 @@ fn build_image_preview(
     pane_size: (u16, u16),
     max_file_bytes: u64,
 ) -> PreviewData {
-    if entry.size > max_file_bytes {
+    let probe_file = match crate::fs_ops::open_regular_file(&entry.path) {
+        Ok(f) => f,
+        Err(err) if err.kind() == io::ErrorKind::InvalidInput => {
+            return PreviewData::Binary {
+                size: entry.size,
+                detail: Some("Special file (not previewed)".to_string()),
+            };
+        }
+        Err(err) => return PreviewData::Error(format!("Cannot read image: {err}")),
+    };
+    let actual_size = probe_file
+        .metadata()
+        .map(|m| m.len())
+        .unwrap_or(entry.size);
+    if actual_size > max_file_bytes {
         let max_mb = (max_file_bytes / (1024 * 1024)).max(1);
         return PreviewData::Binary {
-            size: entry.size,
+            size: actual_size,
             detail: Some(format!("Image skipped (exceeds {max_mb} MiB limit)")),
         };
     }
 
-    let probe_reader = match ImageReader::open(&entry.path) {
-        Ok(r) => match r.with_guessed_format() {
-            Ok(r) => r,
-            Err(err) => return PreviewData::Error(format!("Image read error: {err}")),
-        },
-        Err(err) => return PreviewData::Error(format!("Cannot read image: {err}")),
+    let probe_reader = match ImageReader::new(BufReader::new(probe_file)).with_guessed_format() {
+        Ok(r) => r,
+        Err(err) => return PreviewData::Error(format!("Image read error: {err}")),
     };
 
     let format_label = probe_reader
@@ -922,7 +948,7 @@ fn build_image_preview(
         Ok(dims) => dims,
         Err(err) => {
             return PreviewData::Binary {
-                size: entry.size,
+                size: actual_size,
                 detail: Some(format!("{format_label} header unreadable: {err}")),
             };
         }
@@ -931,19 +957,27 @@ fn build_image_preview(
     let total_pixels = u64::from(width).saturating_mul(u64::from(height));
     if width == 0 || height == 0 || total_pixels > IMAGE_MAX_PIXELS {
         return PreviewData::Binary {
-            size: entry.size,
+            size: actual_size,
             detail: Some(format!(
                 "{format_label} {width}x{height} (too large to decode)"
             )),
         };
     }
 
-    let decode_reader = match ImageReader::open(&entry.path) {
-        Ok(r) => match r.with_guessed_format() {
-            Ok(r) => r,
-            Err(err) => return PreviewData::Error(format!("Image read error: {err}")),
-        },
+    let decode_file = match crate::fs_ops::open_regular_file(&entry.path) {
+        Ok(f) => f,
         Err(err) => return PreviewData::Error(format!("Cannot read image: {err}")),
+    };
+    if decode_file.metadata().is_ok_and(|m| m.len() > max_file_bytes) {
+        let max_mb = (max_file_bytes / (1024 * 1024)).max(1);
+        return PreviewData::Binary {
+            size: actual_size,
+            detail: Some(format!("Image skipped (exceeds {max_mb} MiB limit)")),
+        };
+    }
+    let decode_reader = match ImageReader::new(BufReader::new(decode_file)).with_guessed_format() {
+        Ok(r) => r,
+        Err(err) => return PreviewData::Error(format!("Image read error: {err}")),
     };
 
     let dyn_img = match decode_reader.decode() {

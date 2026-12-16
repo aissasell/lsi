@@ -63,7 +63,7 @@ pub fn is_ambiguous_video_extension(ext: &str) -> bool {
 
 /// Probes leading bytes of `path` to distinguish binary MPEG-TS streams from UTF-8 text files.
 pub fn looks_like_mpeg_ts_video(path: &Path) -> bool {
-    let mut file = match File::open(path) {
+    let mut file = match crate::fs_ops::open_regular_file(path) {
         Ok(f) => f,
         Err(_) => return false,
     };
@@ -939,6 +939,9 @@ pub(crate) fn probe_video_metadata(
     tools: &VideoToolPaths<'_>,
     is_cancelled: &mut dyn FnMut() -> bool,
 ) -> Option<Result<FfprobeMeta, ()>> {
+    if !fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return Some(Err(()));
+    }
     let tmp_path = unique_temp_path(&std::env::temp_dir(), "probe", "ini");
     let out_file = match File::create(&tmp_path) {
         Ok(f) => f,
@@ -1092,6 +1095,13 @@ pub(crate) fn build_video_preview_with(
     tools: &VideoToolPaths<'_>,
     is_cancelled: &mut dyn FnMut() -> bool,
 ) -> Option<PreviewData> {
+    if !fs::metadata(&entry.path).is_ok_and(|meta| meta.is_file()) {
+        return Some(PreviewData::Binary {
+            size: entry.size,
+            detail: Some("Special file (not previewed)".to_string()),
+        });
+    }
+
     #[cfg(feature = "image-preview")]
     let mut fallback_note: Option<String> = None;
     #[cfg(not(feature = "image-preview"))]

@@ -10,8 +10,21 @@ use anyhow::{bail, Context, Result};
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const LATEST_RELEASE_URL: &str = "https://github.com/aissasell/lsi/releases/latest";
+const RELEASE_TAG_PREFIX: &str = "https://github.com/aissasell/lsi/releases/tag/";
 const RELEASE_DOWNLOAD_BASE: &str = "https://github.com/aissasell/lsi/releases/download";
 const CARGO_INSTALL_CMD: &str = "cargo install --git https://github.com/aissasell/lsi.git --force";
+
+fn random_hex_16() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::BuildHasher;
+
+    let a = RandomState::new().hash_one(std::process::id());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0_u128, |d| d.as_nanos());
+    let b = RandomState::new().hash_one(nanos);
+    format!("{a:016x}{b:016x}")
+}
 
 /// Detected installation origin used to decide between self-updating or showing package-manager instructions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,14 +193,29 @@ struct TempDirGuard {
 
 impl TempDirGuard {
     fn create(prefix: &str) -> Result<Self> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let path = std::env::temp_dir().join(format!("{prefix}_{}_{}", std::process::id(), nanos));
-        fs::create_dir_all(&path)
-            .with_context(|| format!("Failed to create temporary directory {}", path.display()))?;
-        Ok(Self { path })
+        let base = std::env::temp_dir();
+        for _ in 0..16 {
+            let path = base.join(format!("{prefix}_{}_{}", std::process::id(), random_hex_16()));
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!("Failed to create temporary directory {}", path.display())
+                    });
+                }
+            }
+        }
+        bail!(
+            "Failed to create unique temporary directory in {}",
+            base.display()
+        )
     }
 }
 
@@ -231,6 +259,9 @@ pub fn run_update() -> Result<()> {
 
     let latest_tag =
         fetch_latest_tag(15).context("Failed to check latest release on GitHub")?;
+    if !is_valid_release_tag(&latest_tag) {
+        bail!("Refusing invalid release tag '{latest_tag}'");
+    }
     let latest_clean = latest_tag.trim_start_matches('v');
 
     let current_ver = SemVer::parse(CURRENT_VERSION)
@@ -308,15 +339,25 @@ pub fn run_update() -> Result<()> {
     Ok(())
 }
 
-/// Extracts the release tag from a redirected GitHub `/releases/tag/<tag>` URL.
+fn is_valid_release_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 64
+        && tag != "."
+        && !tag.contains("..")
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && SemVer::parse(tag).is_some()
+}
+
+/// Extracts and validates the release tag from a redirected GitHub `/releases/tag/<tag>` URL.
 pub fn extract_tag_from_release_url(url: &str) -> Option<String> {
-    let trimmed = url.trim().trim_end_matches('/');
-    let (_, tag) = trimmed.rsplit_once("/releases/tag/")?;
-    let tag = tag.split(['?', '#']).next()?.trim();
-    if tag.is_empty() {
-        None
-    } else {
+    let rest = url.trim().strip_prefix(RELEASE_TAG_PREFIX)?;
+    let tag = rest.split(['?', '#']).next()?.trim_end_matches('/').trim();
+    if is_valid_release_tag(tag) {
         Some(tag.to_string())
+    } else {
+        None
     }
 }
 
@@ -451,9 +492,14 @@ fn fetch_latest_tag(timeout_secs: u64) -> Result<String> {
         let output = Command::new("curl")
             .args([
                 "-fsSL",
+                "--globoff",
                 "--proto",
                 "=https",
+                "--proto-redir",
+                "=https",
                 "--tlsv1.2",
+                "--max-redirs",
+                "5",
                 "--connect-timeout",
                 &timeout_str,
                 "--max-time",
@@ -462,6 +508,7 @@ fn fetch_latest_tag(timeout_secs: u64) -> Result<String> {
                 "/dev/null",
                 "-w",
                 "%{url_effective}",
+                "--",
                 LATEST_RELEASE_URL,
             ])
             .stdin(Stdio::null())
@@ -483,9 +530,14 @@ fn fetch_latest_tag(timeout_secs: u64) -> Result<String> {
         if let Ok(output) = Command::new("curl.exe")
             .args([
                 "-fsSL",
+                "--globoff",
                 "--proto",
                 "=https",
+                "--proto-redir",
+                "=https",
                 "--tlsv1.2",
+                "--max-redirs",
+                "5",
                 "--connect-timeout",
                 &timeout_str,
                 "--max-time",
@@ -494,6 +546,7 @@ fn fetch_latest_tag(timeout_secs: u64) -> Result<String> {
                 "NUL",
                 "-w",
                 "%{url_effective}",
+                "--",
                 LATEST_RELEASE_URL,
             ])
             .stdin(Stdio::null())
@@ -509,11 +562,12 @@ fn fetch_latest_tag(timeout_secs: u64) -> Result<String> {
 
         let script = format!(
             "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
-             $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec {timeout_secs} -MaximumRedirection 5 -Uri '{LATEST_RELEASE_URL}'; \
+             $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec {timeout_secs} -MaximumRedirection 5 -Uri $env:LSI_UPDATE_URL; \
              $r.BaseResponse.ResponseUri.AbsoluteUri"
         );
         let output = Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .env("LSI_UPDATE_URL", LATEST_RELEASE_URL)
             .stdin(Stdio::null())
             .output()
             .context("Failed to execute PowerShell to check latest release")?;
@@ -533,9 +587,14 @@ fn download_file(url: &str, dest: &Path) -> Result<()> {
         let output = Command::new("curl")
             .args([
                 "-fsSL",
+                "--globoff",
                 "--proto",
                 "=https",
+                "--proto-redir",
+                "=https",
                 "--tlsv1.2",
+                "--max-redirs",
+                "5",
                 "--connect-timeout",
                 "15",
                 "--max-time",
@@ -543,6 +602,7 @@ fn download_file(url: &str, dest: &Path) -> Result<()> {
                 "-o",
             ])
             .arg(dest)
+            .arg("--")
             .arg(url)
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
@@ -560,9 +620,14 @@ fn download_file(url: &str, dest: &Path) -> Result<()> {
         if let Ok(status) = Command::new("curl.exe")
             .args([
                 "-fsSL",
+                "--globoff",
                 "--proto",
                 "=https",
+                "--proto-redir",
+                "=https",
                 "--tlsv1.2",
+                "--max-redirs",
+                "5",
                 "--connect-timeout",
                 "15",
                 "--max-time",
@@ -570,6 +635,7 @@ fn download_file(url: &str, dest: &Path) -> Result<()> {
                 "-o",
             ])
             .arg(dest)
+            .arg("--")
             .arg(url)
             .stdin(Stdio::null())
             .status()
@@ -579,14 +645,12 @@ fn download_file(url: &str, dest: &Path) -> Result<()> {
             }
         }
 
-        let ps_dest = dest.to_string_lossy().replace('\'', "''");
-        let ps_url = url.replace('\'', "''");
-        let script = format!(
-            "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
-             Invoke-WebRequest -UseBasicParsing -TimeoutSec 120 -Uri '{ps_url}' -OutFile '{ps_dest}'"
-        );
+        let script = "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+             Invoke-WebRequest -UseBasicParsing -TimeoutSec 120 -MaximumRedirection 5 -Uri $env:LSI_UPDATE_URL -OutFile $env:LSI_UPDATE_DEST";
         let output = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("LSI_UPDATE_URL", url)
+            .env("LSI_UPDATE_DEST", dest)
             .stdin(Stdio::null())
             .output()
             .with_context(|| format!("Failed to execute PowerShell download for {url}"))?;
@@ -607,7 +671,7 @@ fn extract_binary(
     match archive_ext {
         "tar.xz" => {
             let output = Command::new("tar")
-                .arg("-xJf")
+                .args(["--no-same-owner", "--no-same-permissions", "-xJf"])
                 .arg(archive)
                 .arg("-C")
                 .arg(extract_dir)
@@ -623,13 +687,11 @@ fn extract_binary(
         "zip" => {
             #[cfg(windows)]
             {
-                let ps_archive = archive.to_string_lossy().replace('\'', "''");
-                let ps_dest = extract_dir.to_string_lossy().replace('\'', "''");
-                let script = format!(
-                    "Expand-Archive -Path '{ps_archive}' -DestinationPath '{ps_dest}' -Force"
-                );
+                let script = "Expand-Archive -LiteralPath $env:LSI_UPDATE_ARCHIVE -DestinationPath $env:LSI_UPDATE_EXTRACT_DIR -Force";
                 let output = Command::new("powershell")
-                    .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                    .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                    .env("LSI_UPDATE_ARCHIVE", archive)
+                    .env("LSI_UPDATE_EXTRACT_DIR", extract_dir)
                     .stdin(Stdio::null())
                     .output()
                     .context("Failed to execute PowerShell Expand-Archive")?;
@@ -654,14 +716,40 @@ fn extract_binary(
 }
 
 fn find_file_recursive(dir: &Path, target_name: &str) -> Option<PathBuf> {
+    let root_canon = fs::canonicalize(dir).ok()?;
+    find_file_recursive_bounded(&root_canon, &root_canon, target_name, 0)
+}
+
+fn find_file_recursive_bounded(
+    root_canon: &Path,
+    dir: &Path,
+    target_name: &str,
+    depth: usize,
+) -> Option<PathBuf> {
+    if depth > 8 {
+        return None;
+    }
     let entries = fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_file() && path.file_name().and_then(|n| n.to_str()) == Some(target_name) {
-            return Some(path);
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
         }
-        if path.is_dir() {
-            if let Some(found) = find_file_recursive(&path, target_name) {
+        let path = entry.path();
+        if ft.is_file() && entry.file_name().to_str() == Some(target_name) {
+            let Ok(canon) = fs::canonicalize(&path) else {
+                continue;
+            };
+            if canon.starts_with(root_canon) {
+                return Some(path);
+            }
+        }
+        if ft.is_dir() {
+            if let Some(found) =
+                find_file_recursive_bounded(root_canon, &path, target_name, depth + 1)
+            {
                 return Some(found);
             }
         }
@@ -681,23 +769,64 @@ pub fn replace_executable(new_binary: &Path, target_exe: &Path) -> Result<()> {
 
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-        let staged = parent.join(format!(".{file_name}.update.{}", std::process::id()));
-        if let Err(err) = fs::copy(new_binary, &staged) {
-            let _ = fs::remove_file(&staged);
-            if err.kind() == io::ErrorKind::PermissionDenied {
-                bail!(
-                    "Permission denied writing to {}. Re-run with appropriate privileges or update manually.",
-                    parent.display()
-                );
+        let mut staged_opt = None;
+        for _ in 0..16 {
+            let candidate = parent.join(format!(
+                ".{file_name}.update.{}.{}",
+                std::process::id(),
+                random_hex_16()
+            ));
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o700)
+                .open(&candidate)
+            {
+                Ok(file) => {
+                    staged_opt = Some((candidate, file));
+                    break;
+                }
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                    bail!(
+                        "Permission denied writing to {}. Re-run with appropriate privileges or update manually.",
+                        parent.display()
+                    );
+                }
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!("Failed to create staging binary at {}", candidate.display())
+                    });
+                }
             }
-            return Err(err).with_context(|| format!("Failed to stage binary at {}", staged.display()));
         }
 
-        if let Err(err) = fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)) {
+        let Some((staged, mut dst)) = staged_opt else {
+            bail!(
+                "Failed to allocate unique staging filename in {}",
+                parent.display()
+            );
+        };
+
+        let copy_res = (|| -> Result<()> {
+            let mut src = crate::fs_ops::open_regular_file(new_binary).with_context(|| {
+                format!("Failed to open new binary {}", new_binary.display())
+            })?;
+            io::copy(&mut src, &mut dst)
+                .with_context(|| format!("Failed to stage binary at {}", staged.display()))?;
+            dst.set_permissions(fs::Permissions::from_mode(0o755))
+                .context("Failed to set executable permissions on updated binary")?;
+            dst.sync_all()
+                .with_context(|| format!("Failed to flush staged binary at {}", staged.display()))?;
+            Ok(())
+        })();
+
+        drop(dst);
+        if let Err(err) = copy_res {
             let _ = fs::remove_file(&staged);
-            return Err(err).context("Failed to set executable permissions on updated binary");
+            return Err(err);
         }
 
         if let Err(err) = fs::rename(&staged, target_exe) {
@@ -717,7 +846,11 @@ pub fn replace_executable(new_binary: &Path, target_exe: &Path) -> Result<()> {
 
     #[cfg(windows)]
     {
-        let backup = parent.join(format!("{file_name}.old"));
+        let backup = parent.join(format!(
+            ".{file_name}.old.{}.{}",
+            std::process::id(),
+            random_hex_16()
+        ));
         let _ = fs::remove_file(&backup);
 
         fs::rename(target_exe, &backup)
@@ -850,6 +983,9 @@ mod tests {
             Some("v1.8.0")
         );
         assert!(extract_tag_from_release_url("https://github.com/aissasell/lsi/releases").is_none());
+        assert!(extract_tag_from_release_url("https://evil.example/aissasell/lsi/releases/tag/9.9.9").is_none());
+        assert!(extract_tag_from_release_url("https://github.com/evil/lsi/releases/tag/9.9.9").is_none());
+        assert!(extract_tag_from_release_url("https://github.com/aissasell/lsi/releases/tag/9.9.9+../../../evil").is_none());
     }
 
     #[test]
@@ -950,6 +1086,25 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = fs::metadata(&target_exe).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o755);
+
+            let dir_mode = fs::metadata(&dir.path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_file_recursive_ignores_symlinks_escaping_extract_dir() {
+        let dir = TempDirGuard::create("lsi_extract_symlink").unwrap();
+        let outside = TempDirGuard::create("lsi_outside").unwrap();
+        let outside_bin = outside.path.join("real_lsi");
+        fs::write(&outside_bin, b"malicious").unwrap();
+
+        let extract_dir = dir.path.join("extracted");
+        fs::create_dir(&extract_dir).unwrap();
+        let link_path = extract_dir.join("lsi");
+        std::os::unix::fs::symlink(&outside_bin, &link_path).unwrap();
+
+        assert!(find_file_recursive(&extract_dir, "lsi").is_none());
     }
 }

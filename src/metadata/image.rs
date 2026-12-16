@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -46,7 +45,7 @@ const fn gcd(mut a: u32, mut b: u32) -> u32 {
 
 /// Reads header-only dimensions and encoding metadata for common raster image formats.
 pub fn read_image_header(path: &Path) -> Option<ImageHeaderInfo> {
-    let file = File::open(path).ok()?;
+    let file = crate::fs_ops::open_regular_file(path).ok()?;
     let mut prefix = Vec::with_capacity(64);
     file.take(16).read_to_end(&mut prefix).ok()?;
     if prefix.len() < 6 {
@@ -74,7 +73,7 @@ pub fn read_image_header(path: &Path) -> Option<ImageHeaderInfo> {
 
 /// Reads EXIF camera/capture metadata from JPEG APP1, PNG `eXIf`, WebP `EXIF`, or TIFF files.
 pub fn read_image_exif(path: &Path) -> Option<ExifInfo> {
-    let file = File::open(path).ok()?;
+    let file = crate::fs_ops::open_regular_file(path).ok()?;
     let mut prefix = Vec::with_capacity(16);
     file.take(16).read_to_end(&mut prefix).ok()?;
 
@@ -94,14 +93,14 @@ pub fn read_image_exif(path: &Path) -> Option<ExifInfo> {
 }
 
 fn read_bounded_bytes(path: &Path, limit: usize) -> Option<Vec<u8>> {
-    let file = File::open(path).ok()?;
+    let file = crate::fs_ops::open_regular_file(path).ok()?;
     let mut out = Vec::new();
     file.take(limit as u64).read_to_end(&mut out).ok()?;
     Some(out)
 }
 
 fn read_prefix(path: &Path, limit: u64) -> Option<Vec<u8>> {
-    let file = File::open(path).ok()?;
+    let file = crate::fs_ops::open_regular_file(path).ok()?;
     let mut out = Vec::new();
     file.take(limit).read_to_end(&mut out).ok()?;
     Some(out)
@@ -155,7 +154,7 @@ fn parse_png_header(path: &Path) -> Option<ImageHeaderInfo> {
 }
 
 fn parse_jpeg_header(path: &Path) -> Option<ImageHeaderInfo> {
-    let file = File::open(path).ok()?;
+    let file = crate::fs_ops::open_regular_file(path).ok()?;
     let mut reader = BufReader::new(file);
     let mut soi = [0_u8; 2];
     reader.read_exact(&mut soi).ok()?;
@@ -177,6 +176,9 @@ fn parse_jpeg_header(path: &Path) -> Option<ImageHeaderInfo> {
         }
         let mut marker = [0_u8; 1];
         loop {
+            if scanned >= MAX_HEADER_SCAN_BYTES {
+                return None;
+            }
             if reader.read_exact(&mut marker).is_err() {
                 return None;
             }
@@ -505,7 +507,8 @@ fn tiff_header_endian(data: &[u8]) -> Option<(Endian, usize)> {
 fn parse_tiff_header(path: &Path) -> Option<ImageHeaderInfo> {
     let data = read_prefix(path, MAX_HEADER_SCAN_BYTES)?;
     let (endian, ifd0_off) = tiff_header_endian(&data)?;
-    let count = usize::from(endian.u16(data.get(ifd0_off..ifd0_off + 2)?)?);
+    let entries_start = ifd0_off.checked_add(2)?;
+    let count = usize::from(endian.u16(data.get(ifd0_off..entries_start)?)?);
 
     let mut width = None;
     let mut height = None;
@@ -514,8 +517,9 @@ fn parse_tiff_header(path: &Path) -> Option<ImageHeaderInfo> {
     let mut photometric = None;
 
     for i in 0..count.min(128) {
-        let entry_off = ifd0_off + 2 + i * 12;
-        let entry = data.get(entry_off..entry_off + 12)?;
+        let entry_off = entries_start.checked_add(i.checked_mul(12)?)?;
+        let entry_end = entry_off.checked_add(12)?;
+        let entry = data.get(entry_off..entry_end)?;
         let tag = endian.u16(&entry[0..2])?;
         let ty = endian.u16(&entry[2..4])?;
         let cnt = endian.u32(&entry[4..8])?;
@@ -590,7 +594,7 @@ fn ifd_scalar_u32(
 }
 
 fn extract_jpeg_exif(path: &Path) -> Option<Vec<u8>> {
-    let file = File::open(path).ok()?;
+    let file = crate::fs_ops::open_regular_file(path).ok()?;
     let mut reader = BufReader::new(file);
     let mut soi = [0_u8; 2];
     reader.read_exact(&mut soi).ok()?;
@@ -608,6 +612,9 @@ fn extract_jpeg_exif(path: &Path) -> Option<Vec<u8>> {
         }
         let mut m = [0_u8; 1];
         loop {
+            if scanned >= MAX_HEADER_SCAN_BYTES {
+                return None;
+            }
             reader.read_exact(&mut m).ok()?;
             scanned += 1;
             if m[0] != 0xFF {
@@ -678,7 +685,7 @@ fn extract_webp_exif(path: &Path) -> Option<Vec<u8>> {
             }
             return Some(raw.to_vec());
         }
-        let padded = len + (len & 1);
+        let padded = len.checked_add(len & 1)?;
         pos = start.checked_add(padded)?;
     }
     None
@@ -686,7 +693,8 @@ fn extract_webp_exif(path: &Path) -> Option<Vec<u8>> {
 
 fn parse_tiff_exif(data: &[u8]) -> Option<ExifInfo> {
     let (endian, ifd0_off) = tiff_header_endian(data)?;
-    let count0 = usize::from(endian.u16(data.get(ifd0_off..ifd0_off + 2)?)?);
+    let entries0_start = ifd0_off.checked_add(2)?;
+    let count0 = usize::from(endian.u16(data.get(ifd0_off..entries0_start)?)?);
 
     let mut make: Option<String> = None;
     let mut model: Option<String> = None;
@@ -694,8 +702,9 @@ fn parse_tiff_exif(data: &[u8]) -> Option<ExifInfo> {
     let mut exif_ifd_off: Option<usize> = None;
 
     for i in 0..count0.min(128) {
-        let off = ifd0_off + 2 + i * 12;
-        let entry = data.get(off..off + 12)?;
+        let off = entries0_start.checked_add(i.checked_mul(12)?)?;
+        let end = off.checked_add(12)?;
+        let entry = data.get(off..end)?;
         let tag = endian.u16(&entry[0..2])?;
         let ty = endian.u16(&entry[2..4])?;
         let cnt = endian.u32(&entry[4..8])?;
@@ -732,13 +741,19 @@ fn parse_tiff_exif(data: &[u8]) -> Option<ExifInfo> {
     let mut focal_length = None;
 
     if let Some(sub_off) = exif_ifd_off {
-        if let Some(cnt_bytes) = data.get(sub_off..sub_off + 2) {
-            let count_sub = usize::from(endian.u16(cnt_bytes)?);
-            for i in 0..count_sub.min(128) {
-                let off = sub_off + 2 + i * 12;
-                let Some(entry) = data.get(off..off + 12) else {
-                    break;
-                };
+        if let Some(entries_sub_start) = sub_off.checked_add(2) {
+            if let Some(cnt_bytes) = data.get(sub_off..entries_sub_start) {
+                let count_sub = usize::from(endian.u16(cnt_bytes)?);
+                for i in 0..count_sub.min(128) {
+                    let Some(off) = entries_sub_start.checked_add(i.saturating_mul(12)) else {
+                        break;
+                    };
+                    let Some(end) = off.checked_add(12) else {
+                        break;
+                    };
+                    let Some(entry) = data.get(off..end) else {
+                        break;
+                    };
                 let tag = endian.u16(&entry[0..2])?;
                 let ty = endian.u16(&entry[2..4])?;
                 let cnt = endian.u32(&entry[4..8])?;
@@ -755,6 +770,7 @@ fn parse_tiff_exif(data: &[u8]) -> Option<ExifInfo> {
                     _ => {}
                 }
             }
+        }
         }
     }
 

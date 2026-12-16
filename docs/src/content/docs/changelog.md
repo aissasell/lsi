@@ -5,6 +5,16 @@ description: Release history and notable changes for lsi.
 
 All notable changes to `lsi` are documented on this page.
 
+## [Unreleased]
+
+### Fixed
+
+- **Theme luminance overflow & multi-byte hex parsing (`src/theme.rs`)**: Widened `Theme::is_light()` luminance math to `u32` so bright RGB palettes (including `SolarizedLight`) no longer overflow, and validated ASCII hex digits in `parse_hex_rgb()` before slicing to avoid UTF-8 boundary panics.
+- **Regular-file guards against FIFOs and special files (`src/fs_ops.rs`, `src/preview.rs`, `src/video_preview.rs`, `src/metadata/`, `src/openers.rs`)**: Added `open_regular_file()` and `is_file()` checks across preview, metadata, MIME probing, and recursive copy paths so FIFOs, sockets, and device nodes cannot stall the UI or worker threads.
+- **Metadata parser bounds & OLE2 v4 support (`src/metadata/pdf.rs`, `src/metadata/document.rs`, `src/metadata/image.rs`, `src/metadata/mod.rs`)**: Replaced unbounded `fs::read()` calls with single-handle bounded reads, eliminated quadratic PDF indirect-object scans on unclosed `obj` markers, enforced monotonic `/ObjStm` offsets and an aggregate 16 MiB decompression budget, wired cancellation into PDF collection, guarded OLE2 DIFAT chains against cycles and fixed v4 4096-byte sector offsets, and enforced the 256 KiB scan cap inside JPEG `0xFF` fill-byte loops with checked offset arithmetic.
+- **Context-aware opener shell quoting & Windows `cmd` escaping (`src/openers.rs`)**: Tracked active single/double-quote context in `expand_single_invocation` to prevent quote-cancellation injection on Unix and Windows, escaped `%VAR%` expansion and trailing backslashes cleanly for Windows paths, and switched Windows shell launches to `cmd /S /C` via `raw_arg`.
+- **Self-updater hardening (`src/updater.rs`)**: Switched staging temp dirs to randomized `0o700` paths and exclusive `create_new` staging files, restricted release redirects to `https://github.com/aissasell/lsi/releases/tag/` with strict SemVer tag validation, passed PowerShell arguments via environment variables, added `curl --globoff --proto-redir =https --max-redirs 5`, used `--no-same-owner --no-same-permissions` with `tar`, and ignored symlinks when locating the extracted binary.
+
 ## [1.9.0] — 2026-12-15
 
 ### Added

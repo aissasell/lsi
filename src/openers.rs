@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -554,7 +553,7 @@ fn char_class_matches(spec: &[u8], ch: u8) -> bool {
 
 /// Returns `true` when `path` appears to be readable text (no NUL bytes in first 1024 bytes).
 pub fn is_likely_text_file(path: &Path) -> bool {
-    let Ok(mut file) = File::open(path) else {
+    let Ok(mut file) = crate::fs_ops::open_regular_file(path) else {
         return false;
     };
     let mut buf = [0_u8; 1024];
@@ -797,15 +796,136 @@ fn scan_placeholders(run: &str, is_windows: bool) -> PlaceholderScan {
     scan
 }
 
-fn quote_path_arg(path: &Path, is_windows: bool) -> String {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuoteContext {
+    Unquoted,
+    Single,
+    Double,
+}
+
+fn escape_windows_arg_inner(raw: &str, next_is_dquote: bool) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    let mut backslashes = 0_usize;
+
+    for ch in raw.chars() {
+        match ch {
+            '\r' | '\n' => {}
+            '\\' => {
+                backslashes += 1;
+            }
+            '"' => {
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push('"');
+            }
+            '%' => {
+                // Close active quote, emit `^%` so `cmd /C` does not expand `%VAR%`, then reopen quote.
+                for _ in 0..(backslashes * 2) {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push_str("\"^%\"");
+            }
+            other => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(other);
+            }
+        }
+    }
+
+    let trailing = if next_is_dquote {
+        backslashes * 2
+    } else {
+        backslashes
+    };
+    for _ in 0..trailing {
+        out.push('\\');
+    }
+
+    out
+}
+
+fn format_path_for_context(
+    path: &Path,
+    ctx: QuoteContext,
+    is_windows: bool,
+    next_is_dquote: bool,
+) -> String {
     let raw = path.to_string_lossy();
     if is_windows {
-        let escaped = raw.replace('"', "\\\"");
-        format!("\"{escaped}\"")
+        match ctx {
+            QuoteContext::Double => escape_windows_arg_inner(&raw, next_is_dquote),
+            QuoteContext::Unquoted | QuoteContext::Single => {
+                let inner = escape_windows_arg_inner(&raw, true);
+                format!("\"{inner}\"")
+            }
+        }
     } else {
-        let escaped = raw.replace('\'', "'\\''");
-        format!("'{escaped}'")
+        match ctx {
+            QuoteContext::Unquoted => {
+                let escaped = raw.replace('\'', "'\\''");
+                format!("'{escaped}'")
+            }
+            QuoteContext::Single => raw.replace('\'', "'\\''"),
+            QuoteContext::Double => {
+                let mut escaped = String::with_capacity(raw.len() + 8);
+                for ch in raw.chars() {
+                    if matches!(ch, '\\' | '"' | '$' | '`') {
+                        escaped.push('\\');
+                    }
+                    escaped.push(ch);
+                }
+                escaped
+            }
+        }
     }
+}
+
+fn join_paths_for_context<F>(
+    paths: &[PathBuf],
+    transform: F,
+    ctx: QuoteContext,
+    is_windows: bool,
+    next_is_dquote: bool,
+) -> String
+where
+    F: Fn(&Path) -> &Path,
+{
+    if paths.is_empty() {
+        return String::new();
+    }
+    let sep = if is_windows {
+        match ctx {
+            QuoteContext::Double => "\" \"",
+            QuoteContext::Unquoted | QuoteContext::Single => " ",
+        }
+    } else {
+        match ctx {
+            QuoteContext::Unquoted => " ",
+            QuoteContext::Single => "' '",
+            QuoteContext::Double => "\" \"",
+        }
+    };
+
+    let last = paths.len() - 1;
+    let formatted: Vec<String> = paths
+        .iter()
+        .enumerate()
+        .map(|(idx, p)| {
+            let ends_before_dquote = if idx < last {
+                matches!(ctx, QuoteContext::Double) || is_windows
+            } else {
+                next_is_dquote || !matches!(ctx, QuoteContext::Double)
+            };
+            format_path_for_context(transform(p), ctx, is_windows, ends_before_dquote)
+        })
+        .collect();
+    formatted.join(sep)
 }
 
 fn dir_of(path: &Path) -> &Path {
@@ -818,6 +938,7 @@ fn expand_single_invocation(run: &str, paths: &[PathBuf], is_windows: bool) -> S
     let mut out = String::with_capacity(run.len() + 32);
     let bytes = run.as_bytes();
     let mut i = 0;
+    let mut ctx = QuoteContext::Unquoted;
 
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 1 < bytes.len() {
@@ -827,18 +948,26 @@ fn expand_single_invocation(run: &str, paths: &[PathBuf], is_windows: bool) -> S
                     while j < bytes.len() && bytes[j].is_ascii_digit() {
                         j += 1;
                     }
+                    let next_is_dquote = bytes.get(j) == Some(&b'"');
                     if j == i + 2 {
-                        let joined: Vec<String> = paths
-                            .iter()
-                            .map(|p| quote_path_arg(p, is_windows))
-                            .collect();
-                        out.push_str(&joined.join(" "));
+                        out.push_str(&join_paths_for_context(
+                            paths,
+                            |p| p,
+                            ctx,
+                            is_windows,
+                            next_is_dquote,
+                        ));
                     } else if let Ok(n) = std::str::from_utf8(&bytes[i + 2..j])
                         .unwrap_or("")
                         .parse::<usize>()
                     {
                         if let Some(p) = n.checked_sub(1).and_then(|idx| paths.get(idx)) {
-                            out.push_str(&quote_path_arg(p, is_windows));
+                            out.push_str(&format_path_for_context(
+                                p,
+                                ctx,
+                                is_windows,
+                                next_is_dquote,
+                            ));
                         }
                     }
                     i = j;
@@ -849,36 +978,48 @@ fn expand_single_invocation(run: &str, paths: &[PathBuf], is_windows: bool) -> S
                     while j < bytes.len() && bytes[j].is_ascii_digit() {
                         j += 1;
                     }
+                    let next_is_dquote = bytes.get(j) == Some(&b'"');
                     if j == i + 2 {
-                        let joined: Vec<String> = paths
-                            .iter()
-                            .map(|p| quote_path_arg(dir_of(p), is_windows))
-                            .collect();
-                        out.push_str(&joined.join(" "));
+                        out.push_str(&join_paths_for_context(
+                            paths,
+                            |p| dir_of(p),
+                            ctx,
+                            is_windows,
+                            next_is_dquote,
+                        ));
                     } else if let Ok(n) = std::str::from_utf8(&bytes[i + 2..j])
                         .unwrap_or("")
                         .parse::<usize>()
                     {
                         if let Some(p) = n.checked_sub(1).and_then(|idx| paths.get(idx)) {
-                            out.push_str(&quote_path_arg(dir_of(p), is_windows));
+                            out.push_str(&format_path_for_context(
+                                dir_of(p),
+                                ctx,
+                                is_windows,
+                                next_is_dquote,
+                            ));
                         }
                     }
                     i = j;
                     continue;
                 }
                 b'*' if is_windows => {
-                    let joined: Vec<String> = paths
-                        .iter()
-                        .map(|p| quote_path_arg(p, true))
-                        .collect();
-                    out.push_str(&joined.join(" "));
+                    let next_is_dquote = bytes.get(i + 2) == Some(&b'"');
+                    out.push_str(&join_paths_for_context(
+                        paths,
+                        |p| p,
+                        ctx,
+                        true,
+                        next_is_dquote,
+                    ));
                     i += 2;
                     continue;
                 }
                 b'1'..=b'9' if is_windows => {
                     let idx = usize::from(bytes[i + 1] - b'1');
+                    let next_is_dquote = bytes.get(i + 2) == Some(&b'"');
                     if let Some(p) = paths.get(idx) {
-                        out.push_str(&quote_path_arg(p, true));
+                        out.push_str(&format_path_for_context(p, ctx, true, next_is_dquote));
                     }
                     i += 2;
                     continue;
@@ -887,10 +1028,54 @@ fn expand_single_invocation(run: &str, paths: &[PathBuf], is_windows: bool) -> S
             }
         }
 
-        // Advance one UTF-8 character safely
+        // Advance one UTF-8 character safely and maintain shell quote state.
         let ch = run[i..].chars().next().expect("valid utf8 boundary");
-        out.push(ch);
-        i += ch.len_utf8();
+        if is_windows {
+            if ch == '"' {
+                ctx = match ctx {
+                    QuoteContext::Unquoted | QuoteContext::Single => QuoteContext::Double,
+                    QuoteContext::Double => QuoteContext::Unquoted,
+                };
+            }
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            match (ctx, ch) {
+                (QuoteContext::Unquoted, '\'') => {
+                    ctx = QuoteContext::Single;
+                    out.push('\'');
+                    i += 1;
+                }
+                (QuoteContext::Single, '\'') => {
+                    ctx = QuoteContext::Unquoted;
+                    out.push('\'');
+                    i += 1;
+                }
+                (QuoteContext::Unquoted, '"') => {
+                    ctx = QuoteContext::Double;
+                    out.push('"');
+                    i += 1;
+                }
+                (QuoteContext::Double, '"') => {
+                    ctx = QuoteContext::Unquoted;
+                    out.push('"');
+                    i += 1;
+                }
+                (QuoteContext::Unquoted | QuoteContext::Double, '\\') => {
+                    out.push('\\');
+                    i += 1;
+                    if i < bytes.len() {
+                        let esc = run[i..].chars().next().expect("valid utf8 boundary");
+                        out.push(esc);
+                        i += esc.len_utf8();
+                    }
+                }
+                _ => {
+                    out.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+        }
     }
 
     out
@@ -941,9 +1126,12 @@ pub fn expand_command_invocations(
 fn build_shell_command(script: &str, positional_args: &[PathBuf]) -> Command {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         let _ = positional_args;
         let mut cmd = Command::new("cmd");
-        cmd.arg("/C").arg(script);
+        cmd.raw_arg("/S")
+            .raw_arg("/C")
+            .raw_arg(format!("\"{script}\""));
         cmd
     }
     #[cfg(not(windows))]
@@ -1281,5 +1469,55 @@ append_rules = [
         assert_eq!(actual, expected);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn context_aware_quoting_prevents_quote_cancellation_and_windows_escapes() {
+        let evil = vec![PathBuf::from("/tmp/a';touch /tmp/pwn;$(id)`id`$HOME\"b.pdf")];
+
+        let single_quoted = expand_command_invocations("zathura '%s1'", &evil, false);
+        assert_eq!(single_quoted.len(), 1);
+        assert!(
+            !single_quoted[0].0.starts_with("zathura ''"),
+            "must not cancel surrounding single quotes: {}",
+            single_quoted[0].0
+        );
+        assert_eq!(
+            single_quoted[0].0,
+            "zathura '/tmp/a'\\'';touch /tmp/pwn;$(id)`id`$HOME\"b.pdf'"
+        );
+
+        let double_quoted = expand_command_invocations("zathura \"%s1\"", &evil, false);
+        assert_eq!(
+            double_quoted[0].0,
+            "zathura \"/tmp/a';touch /tmp/pwn;\\$(id)\\`id\\`\\$HOME\\\"b.pdf\""
+        );
+
+        #[cfg(unix)]
+        {
+            for template in ["printf '%s' %s1", "printf '%s' '%s1'", "printf '%s' \"%s1\""] {
+                let expanded = expand_command_invocations(template, &evil, false);
+                let out = build_shell_command(&expanded[0].0, &expanded[0].1)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success());
+                assert_eq!(
+                    String::from_utf8_lossy(&out.stdout),
+                    evil[0].to_string_lossy()
+                );
+            }
+        }
+
+        // Windows trailing backslash, %VAR% neutralization, and pre-quoted %1
+        let trailing_bs = vec![PathBuf::from(r"C:\")];
+        let win_bs = expand_command_invocations("explorer %1", &trailing_bs, true);
+        assert_eq!(win_bs[0].0, r#"explorer "C:\\""#);
+
+        let win_prequoted = expand_command_invocations("code \"%1\"", &trailing_bs, true);
+        assert_eq!(win_prequoted[0].0, r#"code "C:\\""#);
+
+        let env_path = vec![PathBuf::from(r"C:\100%PATH%\a.pdf")];
+        let win_env = expand_command_invocations("code %1", &env_path, true);
+        assert_eq!(win_env[0].0, r#"code "C:\100"^%"PATH"^%"\a.pdf""#);
     }
 }

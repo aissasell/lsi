@@ -1,4 +1,4 @@
-use std::fs::{self, File};
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
 
@@ -33,7 +33,8 @@ pub fn read_document_metadata(
     format: DocumentFormat,
     max_bytes: u64,
 ) -> Option<DocumentMetadata> {
-    let file_len = fs::metadata(path).ok()?.len();
+    let f = crate::fs_ops::open_regular_file(path).ok()?;
+    let file_len = f.metadata().ok()?.len();
     if file_len > max_bytes {
         return Some(DocumentMetadata {
             security: format!("Skipped (>{} MiB)", max_bytes / (1024 * 1024)),
@@ -41,15 +42,22 @@ pub fn read_document_metadata(
         });
     }
 
-    let mut head = [0_u8; 8];
-    let mut f = File::open(path).ok()?;
-    let n = f.read(&mut head).ok()?;
-    if n < 4 {
+    let mut head = Vec::with_capacity(8);
+    (&f).take(8).read_to_end(&mut head).ok()?;
+    if head.len() < 4 {
         return None;
     }
 
-    if n >= 8 && head == OLE2_MAGIC {
-        let bytes = fs::read(path).ok()?;
+    if head.len() >= 8 && head[..8] == OLE2_MAGIC {
+        let remaining_cap = max_bytes.saturating_add(1).saturating_sub(head.len() as u64);
+        let mut bytes = head;
+        f.take(remaining_cap).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > max_bytes {
+            return Some(DocumentMetadata {
+                security: format!("Skipped (>{} MiB)", max_bytes / (1024 * 1024)),
+                ..Default::default()
+            });
+        }
         return parse_ole2_document(&bytes, format);
     }
 
@@ -65,7 +73,15 @@ pub fn read_document_metadata(
     #[cfg(feature = "rich-metadata")]
     {
         if &head[0..2] == b"PK" {
-            let bytes = fs::read(path).ok()?;
+            let remaining_cap = max_bytes.saturating_add(1).saturating_sub(head.len() as u64);
+            let mut bytes = head;
+            f.take(remaining_cap).read_to_end(&mut bytes).ok()?;
+            if bytes.len() as u64 > max_bytes {
+                return Some(DocumentMetadata {
+                    security: format!("Skipped (>{} MiB)", max_bytes / (1024 * 1024)),
+                    ..Default::default()
+                });
+            }
             return match format {
                 DocumentFormat::Docx => parse_docx_zip(&bytes),
                 DocumentFormat::Odt => parse_odt_zip(&bytes),
@@ -262,13 +278,16 @@ fn read_zip_entry(zip: &[u8], target_name: &str) -> Option<Vec<u8>> {
         let next_pos = name_end.checked_add(extra_len)?.checked_add(comment_len)?;
 
         if entry_name == target_name {
-            if lfh_offset + 30 > zip.len() || zip[lfh_offset..lfh_offset + 4] != [0x50, 0x4B, 0x03, 0x04]
+            let lfh_end = lfh_offset.checked_add(30)?;
+            if lfh_end > zip.len() || zip[lfh_offset..lfh_offset + 4] != [0x50, 0x4B, 0x03, 0x04]
             {
                 return None;
             }
             let lfh_name_len = u16::from_le_bytes([zip[lfh_offset + 26], zip[lfh_offset + 27]]) as usize;
             let lfh_extra_len = u16::from_le_bytes([zip[lfh_offset + 28], zip[lfh_offset + 29]]) as usize;
-            let data_start = lfh_offset + 30 + lfh_name_len + lfh_extra_len;
+            let data_start = lfh_end
+                .checked_add(lfh_name_len)?
+                .checked_add(lfh_extra_len)?;
             let data_end = data_start.checked_add(comp_size)?;
             let payload = zip.get(data_start..data_end)?;
             return match method {
@@ -326,6 +345,9 @@ impl<'a> Ole2Container<'a> {
         }
         let sector_size = 1_usize << sector_shift;
         let mini_sector_size = 1_usize << mini_shift;
+        if data.len() < sector_size {
+            return None;
+        }
 
         let dir_start = u32::from_le_bytes(data[48..52].try_into().ok()?);
         let mini_cutoff = u32::from_le_bytes(data[56..60].try_into().ok()?);
@@ -333,19 +355,32 @@ impl<'a> Ole2Container<'a> {
         let difat_start = u32::from_le_bytes(data[68..72].try_into().ok()?);
         let difat_count = u32::from_le_bytes(data[72..76].try_into().ok()?);
 
+        // Bound FAT sector table length by total data sectors in the container.
+        let max_sectors = data.len() / sector_size;
+        let max_fat_sectors = max_sectors.div_ceil(sector_size / 4).max(1);
+
         // Collect FAT sector IDs from header DIFAT[0..109] plus external DIFAT chain.
         let mut fat_sids = Vec::new();
         for i in 0..109 {
+            if fat_sids.len() >= max_fat_sectors {
+                break;
+            }
             let off = 76 + i * 4;
             let sid = u32::from_le_bytes(data[off..off + 4].try_into().ok()?);
             if sid == FREE_SECT || sid == END_OF_CHAIN {
                 break;
             }
-            fat_sids.push(sid);
+            if (sid as usize) < max_sectors {
+                fat_sids.push(sid);
+            }
         }
         let mut difat_sid = difat_start;
+        let mut visited_difat = HashSet::new();
         for _ in 0..difat_count.min(128) {
-            if difat_sid >= END_OF_CHAIN - 2 {
+            if fat_sids.len() >= max_fat_sectors
+                || difat_sid >= END_OF_CHAIN - 2
+                || !visited_difat.insert(difat_sid)
+            {
                 break;
             }
             let Some(sec) = Self::raw_sector(data, sector_size, difat_sid) else {
@@ -353,11 +388,16 @@ impl<'a> Ole2Container<'a> {
             };
             let entries_per_sec = sector_size / 4 - 1;
             for idx in 0..entries_per_sec {
+                if fat_sids.len() >= max_fat_sectors {
+                    break;
+                }
                 let sid = u32::from_le_bytes(sec[idx * 4..idx * 4 + 4].try_into().ok()?);
                 if sid == FREE_SECT || sid == END_OF_CHAIN {
                     break;
                 }
-                fat_sids.push(sid);
+                if (sid as usize) < max_sectors {
+                    fat_sids.push(sid);
+                }
             }
             let next_off = entries_per_sec * 4;
             difat_sid = u32::from_le_bytes(sec[next_off..next_off + 4].try_into().ok()?);
@@ -429,7 +469,8 @@ impl<'a> Ole2Container<'a> {
     }
 
     fn raw_sector(data: &[u8], sector_size: usize, sid: u32) -> Option<&[u8]> {
-        let off = 512_usize.checked_add((sid as usize).checked_mul(sector_size)?)?;
+        // OLE2 sector 0 begins immediately after the single header sector (512B for v3, 4096B for v4).
+        let off = sector_size.checked_add((sid as usize).checked_mul(sector_size)?)?;
         data.get(off..off.checked_add(sector_size)?)
     }
 
@@ -480,8 +521,13 @@ impl<'a> Ole2Container<'a> {
                 if sid == END_OF_CHAIN || sid == FREE_SECT {
                     break;
                 }
-                let off = (sid as usize).saturating_mul(self.mini_sector_size);
-                let Some(slice) = self.mini_stream.get(off..off + self.mini_sector_size) else {
+                let Some(off) = (sid as usize).checked_mul(self.mini_sector_size) else {
+                    break;
+                };
+                let Some(end) = off.checked_add(self.mini_sector_size) else {
+                    break;
+                };
+                let Some(slice) = self.mini_stream.get(off..end) else {
                     break;
                 };
                 out.extend_from_slice(slice);
@@ -571,7 +617,7 @@ fn parse_summary_information_stream(stream: &[u8], meta: &mut DocumentMetadata) 
         let pid = u32::from_le_bytes([pair[0], pair[1], pair[2], pair[3]]);
         let val_off = u32::from_le_bytes([pair[4], pair[5], pair[6], pair[7]]) as usize;
         if pid == 1 {
-            if let Some(val_slice) = sec.get(val_off..val_off + 8) {
+            if let Some(val_slice) = val_off.checked_add(8).and_then(|end| sec.get(val_off..end)) {
                 let vtype = u32::from_le_bytes([val_slice[0], val_slice[1], val_slice[2], val_slice[3]]);
                 if vtype == 2 {
                     codepage = u16::from_le_bytes([val_slice[4], val_slice[5]]);

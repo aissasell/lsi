@@ -1,6 +1,5 @@
 #[cfg(feature = "rich-metadata")]
 use std::collections::HashMap;
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
@@ -8,6 +7,13 @@ use std::path::Path;
 use flate2::read::ZlibDecoder;
 #[cfg(feature = "rich-metadata")]
 use quick_xml::{events::Event, Reader, XmlVersion};
+
+#[cfg(feature = "rich-metadata")]
+const MAX_STREAM_DECOMPRESSED_BYTES: usize = 4 * 1024 * 1024;
+#[cfg(feature = "rich-metadata")]
+const MAX_TOTAL_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(feature = "rich-metadata")]
+const MAX_OBJSTM_ENTRIES: usize = 16_384;
 
 /// Where PDF metadata fields were discovered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,37 +51,71 @@ pub struct PdfMetadata {
 }
 
 /// Extracts PDF metadata within `max_bytes` using pure-Rust header, Info Dictionary, and XMP parsing.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn read_pdf_metadata(path: &Path, max_bytes: u64) -> Option<PdfMetadata> {
-    let file = File::open(path).ok()?;
-    let file_len = file.metadata().ok()?.len();
+    read_pdf_metadata_cancellable(path, max_bytes, &mut || false).flatten()
+}
+
+/// Cancellable variant of `read_pdf_metadata` returning `None` if cancelled mid-parse.
+pub fn read_pdf_metadata_cancellable(
+    path: &Path,
+    max_bytes: u64,
+    is_cancelled: &mut dyn FnMut() -> bool,
+) -> Option<Option<PdfMetadata>> {
+    let file = match crate::fs_ops::open_regular_file(path) {
+        Ok(f) => f,
+        Err(_) => return Some(None),
+    };
+    let file_len = match file.metadata() {
+        Ok(m) => m.len(),
+        Err(_) => return Some(None),
+    };
 
     let mut header = Vec::with_capacity(32);
-    file.take(32).read_to_end(&mut header).ok()?;
-    let version = parse_pdf_version(&header)?;
+    if (&file).take(32).read_to_end(&mut header).is_err() {
+        return Some(None);
+    }
+    let Some(version) = parse_pdf_version(&header) else {
+        return Some(None);
+    };
+
+    if is_cancelled() {
+        return None;
+    }
 
     #[cfg(not(feature = "rich-metadata"))]
     {
-        let _ = max_bytes;
-        let _ = file_len;
-        return Some(PdfMetadata {
+        let _ = (max_bytes, file_len);
+        Some(Some(PdfMetadata {
             version: Some(version),
             security: "Unknown (rich-metadata disabled)".to_string(),
             ..Default::default()
-        });
+        }))
     }
 
     #[cfg(feature = "rich-metadata")]
     {
         if file_len > max_bytes {
-            return Some(PdfMetadata {
+            return Some(Some(PdfMetadata {
                 version: Some(version),
                 security: format!("Skipped (>{} MiB)", max_bytes / (1024 * 1024)),
                 ..Default::default()
-            });
+            }));
         }
 
-        let bytes = std::fs::read(path).ok()?;
-        Some(parse_pdf_bytes(&bytes, version))
+        let remaining_cap = max_bytes.saturating_add(1).saturating_sub(header.len() as u64);
+        let mut bytes = header;
+        if file.take(remaining_cap).read_to_end(&mut bytes).is_err() {
+            return Some(None);
+        }
+        if bytes.len() as u64 > max_bytes {
+            return Some(Some(PdfMetadata {
+                version: Some(version),
+                security: format!("Skipped (>{} MiB)", max_bytes / (1024 * 1024)),
+                ..Default::default()
+            }));
+        }
+        parse_pdf_bytes(&bytes, version, is_cancelled).map(Some)
     }
 }
 
@@ -91,15 +131,20 @@ fn parse_pdf_version(header: &[u8]) -> Option<String> {
 }
 
 #[cfg(feature = "rich-metadata")]
-fn parse_pdf_bytes(data: &[u8], version: String) -> PdfMetadata {
+fn parse_pdf_bytes(
+    data: &[u8],
+    version: String,
+    is_cancelled: &mut dyn FnMut() -> bool,
+) -> Option<PdfMetadata> {
     let mut meta = PdfMetadata {
         version: Some(version),
         security: "None".to_string(),
         ..Default::default()
     };
 
-    let objs = collect_indirect_objects(data);
-    let obj_streams = collect_obj_stream_entries(&objs);
+    let objs = collect_indirect_objects(data, is_cancelled)?;
+    let mut remaining_budget = MAX_TOTAL_DECOMPRESSED_BYTES;
+    let obj_streams = collect_obj_stream_entries(&objs, &mut remaining_budget, is_cancelled)?;
 
     let has_encrypt_marker = has_trailer_encrypt(data)
         || contains_dict_key_not_null(data, b"/Encrypt")
@@ -147,7 +192,7 @@ fn parse_pdf_bytes(data: &[u8], version: String) -> PdfMetadata {
 
     // 3. XMP Metadata stream (usually uncompressed XML, or FlateDecode).
     let mut xmp_fields = ExtractedFields::default();
-    if let Some(xmp_xml) = extract_xmp_xml(data, &objs) {
+    if let Some(xmp_xml) = extract_xmp_xml(data, &objs, &mut remaining_budget) {
         xmp_fields = parse_xmp_xml(&xmp_xml);
     }
 
@@ -168,7 +213,7 @@ fn parse_pdf_bytes(data: &[u8], version: String) -> PdfMetadata {
     meta.creator = pick_non_empty(xmp_fields.creator, info_fields.creator);
     meta.producer = pick_non_empty(xmp_fields.producer, info_fields.producer);
 
-    meta
+    Some(meta)
 }
 
 #[cfg(feature = "rich-metadata")]
@@ -213,30 +258,49 @@ fn lookup_object<'a>(
 }
 
 #[cfg(feature = "rich-metadata")]
-fn collect_indirect_objects(data: &[u8]) -> HashMap<u32, Vec<u8>> {
+fn collect_indirect_objects(
+    data: &[u8],
+    is_cancelled: &mut dyn FnMut() -> bool,
+) -> Option<HashMap<u32, Vec<u8>>> {
     let mut map = HashMap::new();
     let mut pos = 0_usize;
+    let mut iter = 0_usize;
 
     while let Some(rel) = find_subslice(&data[pos..], b" obj") {
+        if iter.is_multiple_of(256) && is_cancelled() {
+            return None;
+        }
+        iter += 1;
+
         let obj_kw = pos + rel;
-        let line_start = data[..obj_kw]
+        let scan_floor = obj_kw.saturating_sub(32);
+        let line_start = match data[scan_floor..obj_kw]
             .iter()
             .rposition(|&b| b == b'\n' || b == b'\r')
-            .map_or(0, |i| i + 1);
+        {
+            Some(rel_nl) => scan_floor + rel_nl + 1,
+            None if scan_floor == 0 => 0,
+            None => {
+                pos = obj_kw + 4;
+                continue;
+            }
+        };
         let header_slice = &data[line_start..obj_kw];
         if let Some(obj_num) = parse_obj_header(header_slice) {
             let body_start = obj_kw + 4;
-            if let Some(end_rel) = find_subslice(&data[body_start..], b"endobj") {
-                let body = &data[body_start..body_start + end_rel];
-                map.insert(obj_num, body.to_vec());
-                pos = body_start + end_rel + 6;
-                continue;
-            }
+            let Some(end_rel) = find_subslice(&data[body_start..], b"endobj") else {
+                // Without any remaining `endobj` marker, no subsequent `obj` can close either.
+                break;
+            };
+            let body = &data[body_start..body_start + end_rel];
+            map.insert(obj_num, body.to_vec());
+            pos = body_start + end_rel + 6;
+            continue;
         }
         pos = obj_kw + 4;
     }
 
-    map
+    Some(map)
 }
 
 #[cfg(feature = "rich-metadata")]
@@ -252,9 +316,19 @@ fn parse_obj_header(slice: &[u8]) -> Option<u32> {
 }
 
 #[cfg(feature = "rich-metadata")]
-fn collect_obj_stream_entries(objs: &HashMap<u32, Vec<u8>>) -> HashMap<u32, Vec<u8>> {
+fn collect_obj_stream_entries(
+    objs: &HashMap<u32, Vec<u8>>,
+    remaining_budget: &mut usize,
+    is_cancelled: &mut dyn FnMut() -> bool,
+) -> Option<HashMap<u32, Vec<u8>>> {
     let mut out = HashMap::new();
     for body in objs.values() {
+        if is_cancelled() {
+            return None;
+        }
+        if out.len() >= MAX_OBJSTM_ENTRIES || *remaining_budget == 0 {
+            break;
+        }
         if !contains_token_pair(body, b"/Type", b"/ObjStm") {
             continue;
         }
@@ -264,7 +338,7 @@ fn collect_obj_stream_entries(objs: &HashMap<u32, Vec<u8>>) -> HashMap<u32, Vec<
         let Some(n) = find_int_value(body, b"/N").map(|v| v as usize) else {
             continue;
         };
-        let Some(stream_bytes) = extract_stream_bytes(body) else {
+        let Some(stream_bytes) = extract_stream_bytes(body, remaining_budget) else {
             continue;
         };
         if first > stream_bytes.len() {
@@ -274,31 +348,49 @@ fn collect_obj_stream_entries(objs: &HashMap<u32, Vec<u8>>) -> HashMap<u32, Vec<
             continue;
         };
         let mut tokens = header_str.split_ascii_whitespace();
-        let mut pairs = Vec::with_capacity(n.min(4096));
+        let mut pairs: Vec<(u32, usize)> = Vec::with_capacity(n.min(4096));
+        let mut valid_offsets = true;
         for _ in 0..n.min(4096) {
             let (Some(id_s), Some(off_s)) = (tokens.next(), tokens.next()) else {
                 break;
             };
-            if let (Ok(id), Ok(off)) = (id_s.parse::<u32>(), off_s.parse::<usize>()) {
-                pairs.push((id, first.saturating_add(off)));
+            let (Ok(id), Ok(off)) = (id_s.parse::<u32>(), off_s.parse::<usize>()) else {
+                valid_offsets = false;
+                break;
+            };
+            let Some(abs_off) = first.checked_add(off) else {
+                valid_offsets = false;
+                break;
+            };
+            if abs_off > stream_bytes.len()
+                || pairs.last().is_some_and(|&(_, prev)| abs_off < prev)
+            {
+                valid_offsets = false;
+                break;
             }
+            pairs.push((id, abs_off));
+        }
+        if !valid_offsets {
+            continue;
         }
         for i in 0..pairs.len() {
+            if out.len() >= MAX_OBJSTM_ENTRIES {
+                break;
+            }
             let (id, start) = pairs[i];
             let end = pairs
                 .get(i + 1)
-                .map_or(stream_bytes.len(), |(_, next_start)| *next_start)
-                .min(stream_bytes.len());
+                .map_or(stream_bytes.len(), |(_, next_start)| *next_start);
             if start < end {
                 out.insert(id, stream_bytes[start..end].to_vec());
             }
         }
     }
-    out
+    Some(out)
 }
 
 #[cfg(feature = "rich-metadata")]
-fn extract_stream_bytes(obj_body: &[u8]) -> Option<Vec<u8>> {
+fn extract_stream_bytes(obj_body: &[u8], remaining_budget: &mut usize) -> Option<Vec<u8>> {
     let stream_pos = find_subslice(obj_body, b"stream")?;
     let mut start = stream_pos + 6;
     if obj_body.get(start) == Some(&b'\r') && obj_body.get(start + 1) == Some(&b'\n') {
@@ -314,14 +406,26 @@ fn extract_stream_bytes(obj_body: &[u8]) -> Option<Vec<u8>> {
         raw = &raw[..raw.len() - 1];
     }
 
+    let cap = MAX_STREAM_DECOMPRESSED_BYTES.min(*remaining_budget);
+    if cap == 0 {
+        return None;
+    }
+
     let dict = &obj_body[..stream_pos];
     if find_subslice(dict, b"/FlateDecode").is_some() {
         let dec = ZlibDecoder::new(raw);
         let mut out = Vec::new();
-        dec.take(4 * 1024 * 1024).read_to_end(&mut out).ok()?;
+        dec.take((cap + 1) as u64).read_to_end(&mut out).ok()?;
+        if out.len() > cap {
+            return None;
+        }
+        *remaining_budget = remaining_budget.saturating_sub(out.len());
         Some(out)
-    } else {
+    } else if raw.len() <= cap {
+        *remaining_budget = remaining_budget.saturating_sub(raw.len());
         Some(raw.to_vec())
+    } else {
+        None
     }
 }
 
@@ -607,7 +711,11 @@ fn decode_pdf_text_bytes(raw: &[u8]) -> Option<String> {
 }
 
 #[cfg(feature = "rich-metadata")]
-fn extract_xmp_xml(data: &[u8], objs: &HashMap<u32, Vec<u8>>) -> Option<String> {
+fn extract_xmp_xml(
+    data: &[u8],
+    objs: &HashMap<u32, Vec<u8>>,
+    remaining_budget: &mut usize,
+) -> Option<String> {
     // Prefer direct uncompressed XMP packet scan first.
     if let Some(start) = find_subslice(data, b"<x:xmpmeta") {
         if let Some(end_rel) = find_subslice(&data[start..], b"</x:xmpmeta>") {
@@ -621,7 +729,7 @@ fn extract_xmp_xml(data: &[u8], objs: &HashMap<u32, Vec<u8>>) -> Option<String> 
     // Fallback: compressed /Type /Metadata /Subtype /XML stream object.
     for body in objs.values() {
         if contains_token_pair(body, b"/Type", b"/Metadata") {
-            if let Some(decoded) = extract_stream_bytes(body) {
+            if let Some(decoded) = extract_stream_bytes(body, remaining_budget) {
                 if let Ok(s) = String::from_utf8(decoded) {
                     if s.contains("xmpmeta") || s.contains("rdf:RDF") {
                         return Some(s);

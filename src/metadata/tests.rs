@@ -812,3 +812,183 @@ fn metadata_worker_counts_directory_items_and_caches_results() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[cfg(feature = "rich-metadata")]
+#[test]
+fn pdf_unclosed_objects_do_not_stall_and_long_lines_are_bounded() {
+    let dir = make_temp_dir("pdf-dos");
+    let pdf_path = dir.join("unclosed.pdf");
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    for i in 1..=2000 {
+        writeln!(bytes, "{i} 0 obj\n<< /Dummy {i} >>").unwrap();
+    }
+    fs::write(&pdf_path, &bytes).unwrap();
+
+    let started = std::time::Instant::now();
+    let meta = pdf::read_pdf_metadata(&pdf_path, 1024 * 1024).expect("valid PDF header");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "PDF parser took too long: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(meta.version.as_deref(), Some("1.7"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "rich-metadata")]
+#[test]
+fn pdf_objstm_rejects_backwards_and_overlapping_offsets() {
+    let dir = make_temp_dir("pdf-objstm");
+    let pdf_path = dir.join("overlap.pdf");
+
+    // /ObjStm declaring overlapping / non-monotonic offsets pointing to identical data.
+    let header = b"10 0 11 0 12 0 ";
+    let payload = b"<< /Type /Pages /Count 7 >>";
+    let mut stm = Vec::new();
+    stm.extend_from_slice(header);
+    stm.extend_from_slice(payload);
+
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&stm).unwrap();
+    let compressed = enc.finish().unwrap();
+
+    let mut pdf = Vec::new();
+    pdf.extend_from_slice(b"%PDF-1.5\n1 0 obj\n<< /Type /ObjStm /N 3 /First ");
+    pdf.extend_from_slice(header.len().to_string().as_bytes());
+    pdf.extend_from_slice(b" /Filter /FlateDecode >>\nstream\n");
+    pdf.extend_from_slice(&compressed);
+    pdf.extend_from_slice(b"\nendstream\nendobj\n");
+    // Also add non-monotonic pairs (off 10 then off 0)
+    let bad_header = b"20 10 21 0 ";
+    let mut bad_stm = Vec::new();
+    bad_stm.extend_from_slice(bad_header);
+    bad_stm.extend_from_slice(b"<< /Type /Pages /Count 99 >>");
+    let mut enc2 = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc2.write_all(&bad_stm).unwrap();
+    let compressed2 = enc2.finish().unwrap();
+    pdf.extend_from_slice(b"2 0 obj\n<< /Type /ObjStm /N 2 /First ");
+    pdf.extend_from_slice(bad_header.len().to_string().as_bytes());
+    pdf.extend_from_slice(b" /Filter /FlateDecode >>\nstream\n");
+    pdf.extend_from_slice(&compressed2);
+    pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
+
+    fs::write(&pdf_path, &pdf).unwrap();
+    let meta = pdf::read_pdf_metadata(&pdf_path, 1024 * 1024).expect("PDF parsed");
+    // Monotonic 0..0 (empty for 10, 11) + payload for 12 -> Count 7 from obj 12,
+    // while backwards off 10 -> 0 in obj 2 is rejected so Count 99 is NOT used.
+    assert_eq!(meta.page_count, Some(7));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ole2_v4_4096_sector_and_cyclic_difat_are_safe() {
+    let dir = make_temp_dir("ole2-v4");
+    const END: u32 = 0xFFFF_FFFE;
+    const FREE: u32 = 0xFFFF_FFFF;
+    const SEC: usize = 4096;
+
+    // Build a valid OLE2 v4 (4096-byte sector) container:
+    // header (4096B) + sec 0 FAT (4096B) + sec 1 Dir (4096B) + sec 2 SummaryInformation (4096B)
+    let mut fat = vec![FREE; SEC / 4];
+    fat[0] = 0xFFFF_FFFD; // FATSECT
+    fat[1] = END;
+    fat[2] = END;
+
+    let mut dir_sec = vec![0_u8; SEC];
+    dir_sec[..128].copy_from_slice(&make_ole2_dir_entry("Root Entry", 5, END, 0));
+    let summary = make_summary_info_stream();
+    dir_sec[128..256].copy_from_slice(&make_ole2_dir_entry(
+        "\u{0005}SummaryInformation",
+        2,
+        2,
+        summary.len() as u64,
+    ));
+
+    let mut summary_sec = vec![0_u8; SEC];
+    summary_sec[..summary.len()].copy_from_slice(&summary);
+
+    let mut v4 = vec![0_u8; SEC];
+    v4[0..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+    v4[24..26].copy_from_slice(&0x003E_u16.to_le_bytes());
+    v4[26..28].copy_from_slice(&0x0004_u16.to_le_bytes()); // version 4
+    v4[28..30].copy_from_slice(&0xFFFE_u16.to_le_bytes());
+    v4[30..32].copy_from_slice(&12_u16.to_le_bytes()); // 4096B sectors
+    v4[32..34].copy_from_slice(&6_u16.to_le_bytes());
+    v4[44..48].copy_from_slice(&1_u32.to_le_bytes());
+    v4[48..52].copy_from_slice(&1_u32.to_le_bytes()); // dir start = sector 1
+    v4[56..60].copy_from_slice(&0_u32.to_le_bytes());
+    v4[60..64].copy_from_slice(&END.to_le_bytes());
+    v4[68..72].copy_from_slice(&END.to_le_bytes());
+    for i in 0..109 {
+        let val = if i == 0 { 0_u32 } else { FREE };
+        v4[76 + i * 4..80 + i * 4].copy_from_slice(&val.to_le_bytes());
+    }
+    for word in &fat {
+        v4.extend_from_slice(&word.to_le_bytes());
+    }
+    v4.extend_from_slice(&dir_sec);
+    v4.extend_from_slice(&summary_sec);
+
+    let v4_path = dir.join("v4.doc");
+    fs::write(&v4_path, &v4).unwrap();
+    let meta = document::read_document_metadata(&v4_path, DocumentFormat::Doc, 1024 * 1024)
+        .expect("v4 OLE2 should parse");
+    assert_eq!(meta.title.as_deref(), Some("Legacy Spec"));
+    assert_eq!(meta.author.as_deref(), Some("Alice"));
+
+    // Corrupt header with self-referencing cyclic DIFAT chain & excessive difat_count.
+    let mut cyclic = vec![0_u8; 4096];
+    cyclic[0..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+    cyclic[30..32].copy_from_slice(&9_u16.to_le_bytes()); // 512B
+    cyclic[32..34].copy_from_slice(&6_u16.to_le_bytes());
+    cyclic[48..52].copy_from_slice(&0_u32.to_le_bytes());
+    cyclic[68..72].copy_from_slice(&0_u32.to_le_bytes()); // difat_start = sector 0
+    cyclic[72..76].copy_from_slice(&128_u32.to_le_bytes());
+    // Sector 0 points next DIFAT back to itself (0) and references sector 0 repeatedly
+    let sec0_off = 512;
+    for chunk in cyclic[sec0_off..sec0_off + 512].chunks_exact_mut(4) {
+        chunk.copy_from_slice(&0_u32.to_le_bytes());
+    }
+    let cyclic_path = dir.join("cyclic.doc");
+    fs::write(&cyclic_path, &cyclic).unwrap();
+    // Should terminate promptly without large allocation or hang.
+    let _ = document::read_document_metadata(&cyclic_path, DocumentFormat::Doc, 1024 * 1024);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn jpeg_long_ff_padding_respects_scan_cap() {
+    let dir = make_temp_dir("jpeg-ff");
+    let jpg_path = dir.join("flood.jpg");
+    let mut data = vec![0xFF_u8; 300 * 1024];
+    data[0] = 0xFF;
+    data[1] = 0xD8;
+    fs::write(&jpg_path, &data).unwrap();
+
+    assert!(image::read_image_header(&jpg_path).is_none());
+    assert!(image::read_image_exif(&jpg_path).is_none());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn special_file_fifo_is_classified_as_binary_and_non_blocking() {
+    let dir = make_temp_dir("fifo-meta");
+    let fifo = dir.join("named.pdf");
+    let c_path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: `c_path` is valid NUL-terminated path inside an existing directory.
+    let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+    assert_eq!(rc, 0);
+
+    let entry = synthetic_entry(&fifo, "named.pdf", false, false);
+    let cfg = MetadataRuntimeConfig::default();
+    assert_eq!(classify_entry(&entry, &cfg.fields), FileKind::Binary);
+    let res = collect_metadata_full(&entry, false, &cfg, &mut || false);
+    assert!(matches!(res, Some(MetadataData::Entries(_))));
+
+    let _ = fs::remove_dir_all(&dir);
+}
