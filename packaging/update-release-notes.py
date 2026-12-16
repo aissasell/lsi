@@ -32,7 +32,7 @@ sudo apt update && sudo apt install lsi
 ```sh
 curl -fsSL https://aissasell.github.io/arch/pubkey.gpg | sudo pacman-key --add -
 sudo pacman-key --lsign-key aissasell@gmail.com
-printf '[aissasell]Server = https://aissasell.github.io/arch/$arch' | sudo tee -a /etc/pacman.conf
+printf '\\n[aissasell]\\nServer = https://aissasell.github.io/arch/$arch\\n' | sudo tee -a /etc/pacman.conf
 sudo pacman -Syu lsi
 ```
 {SNIPPETS_END}"""
