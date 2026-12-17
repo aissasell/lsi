@@ -5,6 +5,12 @@ description: Release history and notable changes for lsi.
 
 All notable changes to `lsi` are documented on this page.
 
+## [Unreleased]
+
+### Changed
+
+- **Dynamic side-pane split ratio (`src/ui.rs`, `src/app.rs`)**: Automatically switches the horizontal table/side-pane split from `60% / 40%` to `40% / 60%` when a Preview (`v`) or Metadata (`m`) pane is open at terminal width `>= 60` and all metadata columns (`Permissions`, `Size`, `User`/`Group`, `Date Modified`) are hidden (e.g. via `L` or `--no-size`).
+
 ## [1.9.1] — 2026-12-16
 
 ### Fixed

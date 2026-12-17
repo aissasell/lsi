@@ -84,10 +84,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         (area, None)
     };
 
-    if app.side_pane != SidePane::None && area.width >= 60 { // TODO Shift+L hides meta columns and doesn't reduce pane size
+    if app.side_pane != SidePane::None && area.width >= 60 {
+        let constraints = if app.has_metadata_columns() {
+            [Constraint::Percentage(60), Constraint::Percentage(40)]
+        } else {
+            [Constraint::Percentage(40), Constraint::Percentage(60)]
+        };
         let body_chunks = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
+            .constraints(constraints)
             .split(body_area);
         let inner_w = if show_borders {
             body_chunks[1].width.saturating_sub(2)
@@ -2424,6 +2429,46 @@ toggle_help = "F1"
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         let bottom_out = buffer_to_string(&terminal);
         assert!(bottom_out.contains("Toggle help modal"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn side_pane_expands_to_60_percent_when_metadata_columns_hidden() {
+        let base = std::env::temp_dir().join(format!("lsi_ui_split_ratio_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("a.txt"), "hello\n").unwrap();
+
+        let args = Args::try_parse_from(["lsi", "--preview", base.to_str().unwrap()]).unwrap();
+        let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
+
+        let backend = TestBackend::new(100, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        // Default has Size visible -> 60% table / 40% side pane (border starts at column 60)
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(60, 0)].symbol(), "╭");
+
+        // Toggle 'L' on (all 4 metadata columns visible) -> still 60% / 40%
+        app.handle_key(KeyEvent::from(KeyCode::Char('L')));
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(60, 0)].symbol(), "╭");
+
+        // Toggle 'L' off (all metadata columns hidden) -> 40% table / 60% side pane
+        app.handle_key(KeyEvent::from(KeyCode::Char('L')));
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(40, 0)].symbol(), "╭");
+
+        // Same 40% / 60% split applies when switching to Metadata pane (`m`)
+        app.handle_key(KeyEvent::from(KeyCode::Char('m')));
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(40, 0)].symbol(), "╭");
+
+        // Re-enabling a single metadata column (`S`) restores 60% / 40%
+        app.handle_key(KeyEvent::from(KeyCode::Char('S')));
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(60, 0)].symbol(), "╭");
 
         let _ = fs::remove_dir_all(&base);
     }

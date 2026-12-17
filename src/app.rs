@@ -437,6 +437,11 @@ impl App {
         matches!(self.side_pane, SidePane::Preview)
     }
 
+    /// Returns `true` when at least one metadata column (permissions, ownership, time, or size) is visible.
+    pub const fn has_metadata_columns(&self) -> bool {
+        self.show_permissions || self.show_ownership || self.show_time || self.show_size
+    }
+
     /// Computes the desired inline viewport height based on visible entries, capped at `max_rows`.
     pub fn desired_inline_height(&self) -> u16 {
         if self.input_mode == InputMode::Help || self.side_pane != SidePane::None {
