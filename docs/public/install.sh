@@ -9,7 +9,7 @@ set -eu
 
 STANDALONE_INSTALLER_URL="https://github.com/aissasell/lsi/releases/latest/download/lsi-installer.sh"
 APT_PUBKEY_URL="https://aissasell.github.io/apt/pubkey.gpg"
-APT_REPO_LINE="deb [signed-by=/etc/apt/keyrings/aissasell.gpg] https://aissasell.github.io/apt stable main"
+APT_REPO_LINE="deb [signed-by=/etc/apt/keyrings/aissasell.asc] https://aissasell.github.io/apt stable main"
 ARCH_PUBKEY_URL="https://aissasell.github.io/arch/pubkey.gpg"
 
 force_standalone=0
@@ -57,6 +57,19 @@ have_cmd() {
   command -v "$1" >/dev/null 2>&1
 }
 
+download_file() {
+  url="$1"
+  dest="$2"
+  if have_cmd curl; then
+    curl --proto '=https' --tlsv1.2 -fsSL -o "$dest" "$url"
+  elif have_cmd wget; then
+    wget --https-only --secure-protocol=TLSv1_2 -qO "$dest" "$url"
+  else
+    printf 'Error: curl or wget is required to install lsi.\n' >&2
+    exit 1
+  fi
+}
+
 is_supported_linux_repo_arch() {
   case "${1:-}" in
   x86_64 | amd64 | aarch64 | arm64) return 0 ;;
@@ -85,21 +98,36 @@ warn_if_local_shadows() {
 }
 
 install_standalone() {
-  printf 'Installing standalone lsi binary (~/.local/bin)...\n'
-  tmp_installer="$(make_tmp)"
-  if have_cmd curl; then
-    curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp_installer" "$STANDALONE_INSTALLER_URL"
-  elif have_cmd wget; then
-    wget --https-only --secure-protocol=TLSv1_2 -qO "$tmp_installer" "$STANDALONE_INSTALLER_URL"
-  else
-    printf 'Error: curl or wget is required to install lsi.\n' >&2
+  if ! have_cmd tar || ! have_cmd xz; then
+    printf 'Error: standalone installation requires both `tar` and `xz` to extract release archives.\n' >&2
+    printf 'Install `xz-utils` (Debian/Ubuntu) or `xz` (Fedora/Arch/Alpine) and re-run the installer.\n' >&2
     exit 1
   fi
+  printf 'Installing standalone lsi binary (~/.local/bin)...\n'
+  tmp_installer="$(make_tmp)"
+  download_file "$STANDALONE_INSTALLER_URL" "$tmp_installer"
   if [ ! -s "$tmp_installer" ]; then
     printf 'Error: downloaded installer from %s is empty.\n' "$STANDALONE_INSTALLER_URL" >&2
     exit 1
   fi
   sh "$tmp_installer"
+}
+
+is_armored_pgp_key() {
+  awk '
+    BEGIN { saw_begin = 0; saw_end = 0; bad = 0 }
+    {
+      sub(/\r$/, "")
+      if (!saw_begin) {
+        if ($0 == "") next
+        if ($0 == "-----BEGIN PGP PUBLIC KEY BLOCK-----") { saw_begin = 1; next }
+        bad = 1
+        exit 1
+      }
+      if ($0 == "-----END PGP PUBLIC KEY BLOCK-----") { saw_end = 1; exit 0 }
+    }
+    END { exit((!bad && saw_begin && saw_end) ? 0 : 1) }
+  ' "$1"
 }
 
 extract_valid_fpr() {
@@ -135,27 +163,34 @@ install_debian_apt() {
   printf 'Detected Debian/Ubuntu; configuring APT repository and installing lsi via apt...\n'
   run_priv install -d -m 0755 /etc/apt/keyrings
   tmp_key="$(make_tmp)"
-  tmp_gpg="$(make_tmp)"
-  curl --proto '=https' --tlsv1.2 -fsSL "$APT_PUBKEY_URL" -o "$tmp_key"
-  verify_key_fingerprint "$tmp_key" "$APT_PUBKEY_URL" >/dev/null
-  gpg --batch --yes --dearmor -o "$tmp_gpg" "$tmp_key"
-  run_priv install -m 0644 "$tmp_gpg" /etc/apt/keyrings/aissasell.gpg
+  download_file "$APT_PUBKEY_URL" "$tmp_key"
+  if have_cmd gpg; then
+    verify_key_fingerprint "$tmp_key" "$APT_PUBKEY_URL" >/dev/null
+  elif [ -n "${LSI_GPG_FINGERPRINT:-}" ]; then
+    printf 'Error: gpg is required to verify LSI_GPG_FINGERPRINT.\n' >&2
+    exit 1
+  elif ! is_armored_pgp_key "$tmp_key"; then
+    printf 'Error: downloaded file from %s is not a valid ASCII-armored PGP public key.\n' "$APT_PUBKEY_URL" >&2
+    exit 1
+  fi
+  run_priv install -m 0644 "$tmp_key" /etc/apt/keyrings/aissasell.asc
 
   if [ "$(id -u)" -eq 0 ]; then
     printf '%s\n' "$APT_REPO_LINE" >/etc/apt/sources.list.d/aissasell.list
   else
     printf '%s\n' "$APT_REPO_LINE" | sudo tee /etc/apt/sources.list.d/aissasell.list >/dev/null
   fi
+  run_priv rm -f /etc/apt/keyrings/aissasell.gpg
 
-  run_priv apt-get update
-  run_priv apt-get install -y lsi
+  run_priv env DEBIAN_FRONTEND=noninteractive apt-get update
+  run_priv env DEBIAN_FRONTEND=noninteractive apt-get install -y lsi
   warn_if_local_shadows
 }
 
 install_arch_pacman() {
   printf 'Detected Arch Linux; configuring Pacman repository [aissasell] and installing lsi via pacman...\n'
   tmp_key="$(make_tmp)"
-  curl --proto '=https' --tlsv1.2 -fsSL "$ARCH_PUBKEY_URL" -o "$tmp_key"
+  download_file "$ARCH_PUBKEY_URL" "$tmp_key"
   key_fpr="$(verify_key_fingerprint "$tmp_key" "$ARCH_PUBKEY_URL")"
 
   run_priv pacman-key --add "$tmp_key"
@@ -186,7 +221,7 @@ fi
 
 os_name="$(uname -s 2>/dev/null || printf 'unknown')"
 arch_name="$(uname -m 2>/dev/null || printf 'unknown')"
-if [ "$os_name" = "Linux" ] && [ -r /etc/os-release ] && can_elevate; then
+if [ "$os_name" = "Linux" ] && [ -r /etc/os-release ]; then
   distro_id=""
   distro_like=""
   # Parse /etc/os-release safely without sourcing arbitrary shell code
@@ -201,25 +236,51 @@ if [ "$os_name" = "Linux" ] && [ -r /etc/os-release ] && can_elevate; then
     esac
   done </etc/os-release
 
-  if [ "$distro_id" = "fedora" ] && [ ! -e /run/ostree-booted ] && have_cmd dnf; then
-    install_fedora_copr
-    exit 0
+  if [ "$distro_id" = "fedora" ]; then
+    if ! can_elevate; then
+      printf 'Notice: Fedora detected, but root or sudo is unavailable; falling back to standalone install.\n' >&2
+    elif [ -e /run/ostree-booted ]; then
+      printf 'Notice: Fedora OSTree detected; falling back to standalone install.\n' >&2
+    elif ! have_cmd dnf; then
+      printf 'Notice: Fedora detected, but dnf is unavailable; falling back to standalone install.\n' >&2
+    else
+      install_fedora_copr
+      exit 0
+    fi
+  else
+    case " $distro_id $distro_like " in
+    *" debian "* | *" ubuntu "*)
+      if ! can_elevate; then
+        printf 'Notice: Debian/Ubuntu detected, but root or sudo is unavailable; falling back to standalone install.\n' >&2
+      elif ! is_supported_linux_repo_arch "$arch_name"; then
+        printf 'Notice: Debian/Ubuntu detected, but architecture %s has no APT repository package; falling back to standalone install.\n' "$arch_name" >&2
+      elif ! have_cmd apt-get; then
+        printf 'Notice: Debian/Ubuntu detected, but apt-get is unavailable; falling back to standalone install.\n' >&2
+      elif ! have_cmd curl && ! have_cmd wget; then
+        printf 'Notice: Debian/Ubuntu detected, but neither curl nor wget is available; falling back to standalone install.\n' >&2
+      else
+        install_debian_apt
+        exit 0
+      fi
+      ;;
+    *" arch "* | *" archlinux "*)
+      if ! can_elevate; then
+        printf 'Notice: Arch Linux detected, but root or sudo is unavailable; falling back to standalone install.\n' >&2
+      elif [ -e /etc/steamos-release ]; then
+        printf 'Notice: SteamOS detected; falling back to standalone install.\n' >&2
+      elif ! is_supported_linux_repo_arch "$arch_name"; then
+        printf 'Notice: Arch Linux detected, but architecture %s has no Pacman repository package; falling back to standalone install.\n' "$arch_name" >&2
+      elif ! have_cmd pacman || ! have_cmd pacman-key || ! have_cmd gpg; then
+        printf 'Notice: Arch Linux detected, but pacman, pacman-key, or gpg is unavailable; falling back to standalone install.\n' >&2
+      elif ! have_cmd curl && ! have_cmd wget; then
+        printf 'Notice: Arch Linux detected, but neither curl nor wget is available; falling back to standalone install.\n' >&2
+      else
+        install_arch_pacman
+        exit 0
+      fi
+      ;;
+    esac
   fi
-
-  case " $distro_id $distro_like " in
-  *" debian "* | *" ubuntu "*)
-    if is_supported_linux_repo_arch "$arch_name" && have_cmd apt-get && have_cmd gpg && have_cmd curl; then
-      install_debian_apt
-      exit 0
-    fi
-    ;;
-  *" arch "* | *" archlinux "*)
-    if is_supported_linux_repo_arch "$arch_name" && [ ! -e /etc/steamos-release ] && have_cmd pacman && have_cmd pacman-key && have_cmd gpg && have_cmd curl; then
-      install_arch_pacman
-      exit 0
-    fi
-    ;;
-  esac
 fi
 
 install_standalone

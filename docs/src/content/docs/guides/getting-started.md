@@ -41,8 +41,8 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/aissasell/lsi/rele
 
 ```bash
 sudo install -d -m 0755 /etc/apt/keyrings
-curl -fsSL https://aissasell.github.io/apt/pubkey.gpg | sudo gpg --dearmor --yes -o /etc/apt/keyrings/aissasell.gpg
-echo "deb [signed-by=/etc/apt/keyrings/aissasell.gpg] https://aissasell.github.io/apt stable main" | sudo tee /etc/apt/sources.list.d/aissasell.list
+sudo curl -fsSL https://aissasell.github.io/apt/pubkey.gpg -o /etc/apt/keyrings/aissasell.asc && sudo chmod 0644 /etc/apt/keyrings/aissasell.asc
+echo "deb [signed-by=/etc/apt/keyrings/aissasell.asc] https://aissasell.github.io/apt stable main" | sudo tee /etc/apt/sources.list.d/aissasell.list
 sudo apt update && sudo apt install lsi
 ```
 
