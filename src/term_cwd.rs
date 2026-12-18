@@ -20,7 +20,7 @@ fn percent_encode_uri_bytes(bytes: &[u8], keep_colon: bool) -> String {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-fn clean_windows_path(raw: &str) -> String {
+pub(crate) fn clean_windows_path(raw: &str) -> String {
     if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{unc}")
     } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {

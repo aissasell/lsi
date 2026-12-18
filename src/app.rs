@@ -2013,10 +2013,22 @@ impl App {
     }
 
     /// Writes `current_dir` to `cwd_file` when exiting with `change_dir == true`.
+    fn format_cwd_for_shell(path: &Path) -> String {
+        let raw = path.to_string_lossy();
+        #[cfg(windows)]
+        {
+            crate::term_cwd::clean_windows_path(&raw)
+        }
+        #[cfg(not(windows))]
+        {
+            raw.into_owned()
+        }
+    }
+
     pub fn write_cwd_file(&self, cwd_file: Option<&Path>, change_dir: bool) -> Result<()> {
         if change_dir {
             if let Some(path) = cwd_file {
-                fs::write(path, self.current_dir.to_string_lossy().as_bytes())?;
+                fs::write(path, Self::format_cwd_for_shell(&self.current_dir).as_bytes())?;
             }
         }
         Ok(())

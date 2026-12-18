@@ -68,6 +68,25 @@ function l() {
 }
 ```
 
+### PowerShell
+
+Add this function to your PowerShell profile (`$PROFILE` — works in Windows PowerShell 5.1, PowerShell 7+ on Windows, and `pwsh` on Linux/macOS; create the file first with `New-Item -ItemType File -Path $PROFILE -Force` if it does not exist):
+
+```powershell
+function l {
+    $tmp = [System.IO.Path]::GetTempFileName()
+    try {
+        lsi @args "--cwd-file=$tmp"
+        $cwd = [System.IO.File]::ReadAllText($tmp, [System.Text.Encoding]::UTF8).Trim()
+        if ($cwd -and $cwd -ne $PWD.ProviderPath -and (Test-Path -LiteralPath $cwd -PathType Container)) {
+            Set-Location -LiteralPath $cwd
+        }
+    } finally {
+        Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
+    }
+}
+```
+
 After reloading your shell config, run `l` (with any `lsi` flags like `l -la` or `l --preview`), navigate into a folder, and press `q` to `cd` there—or press `Q` / `Esc` to exit without moving.
 
 ## Terminal Split Panes & Blocking Openers (OSC 7)

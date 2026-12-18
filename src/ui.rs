@@ -1001,6 +1001,13 @@ fn format_display_path(path: &Path, home_dir: Option<&Path>) -> String {
 }
 
 fn format_footer_path(path: &Path) -> String {
+    #[cfg(windows)]
+    let cleaned = PathBuf::from(crate::term_cwd::clean_windows_path(
+        &path.to_string_lossy(),
+    ));
+    #[cfg(windows)]
+    let path = cleaned.as_path();
+
     let home = std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
@@ -1011,6 +1018,10 @@ fn format_footer_path(path: &Path) -> String {
                 return format_display_path(path, Some(home_dir));
             }
             if let Ok(canon_home) = std::fs::canonicalize(home_dir) {
+                #[cfg(windows)]
+                let canon_home = PathBuf::from(crate::term_cwd::clean_windows_path(
+                    &canon_home.to_string_lossy(),
+                ));
                 if canon_home != home_dir {
                     return format_display_path(path, Some(&canon_home));
                 }

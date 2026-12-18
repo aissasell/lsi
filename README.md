@@ -95,7 +95,7 @@ Full guides and references are available at **[aissasell.github.io/lsi](https://
 
 - [Getting Started](https://aissasell.github.io/lsi/guides/getting-started/) — installation, prerequisites, and first launch
 - [Navigation & Usage](https://aissasell.github.io/lsi/guides/usage/) — tree navigation, file manipulation, search, and previews
-- [Shell Integration](https://aissasell.github.io/lsi/guides/shell-integration/) — Fish, Bash, and Zsh wrappers to `cd` on exit
+- [Shell Integration](https://aissasell.github.io/lsi/guides/shell-integration/) — Fish, Bash, Zsh, and PowerShell wrappers to `cd` on exit
 - [Configuration (`config.toml`)](https://aissasell.github.io/lsi/reference/configuration/) — defaults, custom openers, and preview settings
 - [Keybindings (`keybinds.toml`)](https://aissasell.github.io/lsi/reference/keybindings/) — default shortcuts and custom remapping
 - [Themes](https://aissasell.github.io/lsi/guides/themes/) & [Theme Reference (`themes/*.toml`)](https://aissasell.github.io/lsi/reference/theme-toml/) — built-in themes and custom palettes

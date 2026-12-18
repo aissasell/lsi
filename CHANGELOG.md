@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Current directory in footer status bar (`src/ui.rs`)**: Replaced the selected entry's permissions, size, ownership, and modified timestamp in the footer status line with the current directory path (shortening `$HOME` / `%USERPROFILE%` prefixes to `~`), while preserving action notifications and status badges.
+
+### Fixed
+
+- **Windows verbatim path cleanup for shell integration & footer (`src/app.rs`, `src/ui.rs`, `src/term_cwd.rs`)**: Stripped `\\?\` and `\\?\UNC\` canonicalized prefixes on Windows when writing `--cwd-file` (for PowerShell `Set-Location` integration) and formatting the footer current-directory path.
 - **Footer actions discraded in status_message (`src/app.rs`)**: When toggling the footer current path is displayed instead of status message `Footer: shown`.
 
 ## [1.9.2] - 2026-12-16

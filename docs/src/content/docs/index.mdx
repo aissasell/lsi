@@ -32,7 +32,7 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
   Configure Yazi-style <code>[opener]</code> / <code>[open]</code> rules in <code>config.toml</code>, open files in <code>$VISUAL</code> / <code>$EDITOR</code> with <code>Enter</code>, <code>l</code>, or <code>e</code>, or press <code>O</code> / <code>Shift+Enter</code> for the interactive <strong>Open with…</strong> modal.
  </Card>
  <Card title="Shell Integration & CWD Sync" icon="rocket">
-  Use <code>--cwd-file</code> with a Fish, Bash, or Zsh wrapper to <code>cd</code> on exit with <code>q</code> (or <code>Q</code> / <code>Esc</code> without changing directory), plus automatic <code>OSC 7</code> / <code>OSC 9;9</code> working-directory sync when launching blocking openers so new split panes open in the browsed folder.
+  Use <code>--cwd-file</code> with a Fish, Bash, Zsh, or PowerShell wrapper to <code>cd</code> on exit with <code>q</code> (or <code>Q</code> / <code>Esc</code> without changing directory), plus automatic <code>OSC 7</code> / <code>OSC 9;9</code> working-directory sync when launching blocking openers so new split panes open in the browsed folder.
  </Card>
  <Card title="Live Preview & Filtering" icon="magnifier">
   Toggle an async preview pane with <code>v</code> or <code>Tab</code> (<code>syntect</code> highlighting, inline images, video thumbnails, <code>J</code>/<code>K</code> scroll), and filter entries live with <code>/</code>.
