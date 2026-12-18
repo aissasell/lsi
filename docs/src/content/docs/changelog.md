@@ -5,6 +5,12 @@ description: Release history and notable changes for lsi.
 
 All notable changes to `lsi` are documented on this page.
 
+## [Unreleased]
+
+### Changed
+
+- **Current directory in footer status bar (`src/ui.rs`)**: Replaced the selected entry's permissions, size, ownership, and modified timestamp in the footer status line with the current directory path (shortening `$HOME` / `%USERPROFILE%` prefixes to `~`), while preserving action notifications and status badges.
+
 ## [1.9.2] — 2026-12-16
 
 ### Changed

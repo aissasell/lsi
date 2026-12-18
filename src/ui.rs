@@ -1,4 +1,5 @@
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
 use crossterm::queue;
 use crossterm::style::{Attribute, Color as CrosstermColor, SetAttribute, SetForegroundColor};
@@ -984,6 +985,41 @@ fn render_metadata(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, show
     frame.render_widget(pane, area);
 }
 
+fn format_display_path(path: &Path, home_dir: Option<&Path>) -> String {
+    if let Some(home) = home_dir {
+        if home.parent().is_some() {
+            if let Ok(rel) = path.strip_prefix(home) {
+                return if rel.as_os_str().is_empty() {
+                    "~".to_string()
+                } else {
+                    format!("~{}{}", std::path::MAIN_SEPARATOR, rel.display())
+                };
+            }
+        }
+    }
+    path.display().to_string()
+}
+
+fn format_footer_path(path: &Path) -> String {
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+        .map(PathBuf::from);
+    if let Some(home_dir) = home.as_deref() {
+        if home_dir.parent().is_some() {
+            if path.strip_prefix(home_dir).is_ok() {
+                return format_display_path(path, Some(home_dir));
+            }
+            if let Ok(canon_home) = std::fs::canonicalize(home_dir) {
+                if canon_home != home_dir {
+                    return format_display_path(path, Some(&canon_home));
+                }
+            }
+        }
+    }
+    path.display().to_string()
+}
+
 fn render_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, compact: bool) {
     let kb = &app.keybinds;
     let status_line = if app.input_mode == InputMode::Search {
@@ -1136,21 +1172,9 @@ fn render_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, compac
                 msg.clone(),
                 Style::default().fg(theme.code_fg),
             ));
-        } else if let Some(entry) = app.selected_entry() {
-            let perm = format_permissions(entry.mode, entry.is_dir, entry.is_symlink);
-            let (num, unit) = format_size(entry.size, entry.is_dir);
-            let size_str = if entry.is_dir {
-                "-".to_string()
-            } else {
-                format!("{num}{unit}")
-            };
-            let formatted_modified = format_time(entry.modified);
-            let modified = formatted_modified.trim();
+        } else {
             spans.push(Span::styled(
-                format!(
-                    "{perm}  {size_str}  {}:{}  {modified}",
-                    entry.owner, entry.group
-                ),
+                format_footer_path(&app.current_dir),
                 Style::default().fg(theme.footer_fg),
             ));
         }
@@ -2469,6 +2493,105 @@ toggle_help = "F1"
         app.handle_key(KeyEvent::from(KeyCode::Char('S')));
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         assert_eq!(terminal.backend().buffer()[(60, 0)].symbol(), "╭");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn formats_footer_display_path_with_tilde_and_boundaries() {
+        let home = PathBuf::from("/home/alice");
+        assert_eq!(format_display_path(&home, Some(&home)), "~");
+
+        let sub = home.join("Projects").join("lsi");
+        assert_eq!(
+            format_display_path(&sub, Some(&home)),
+            format!(
+                "~{}{}",
+                std::path::MAIN_SEPARATOR,
+                PathBuf::from("Projects").join("lsi").display()
+            )
+        );
+
+        let sibling = PathBuf::from("/home/alice2/foo");
+        assert_eq!(
+            format_display_path(&sibling, Some(&home)),
+            sibling.display().to_string()
+        );
+
+        let etc_ssh = PathBuf::from("/etc/ssh");
+        assert_eq!(
+            format_display_path(&etc_ssh, Some(&home)),
+            etc_ssh.display().to_string()
+        );
+
+        let usr_7zip = PathBuf::from("/usr/lib/7zip");
+        assert_eq!(
+            format_display_path(&usr_7zip, Some(&home)),
+            usr_7zip.display().to_string()
+        );
+
+        let root = PathBuf::from("/");
+        assert_eq!(
+            format_display_path(&root, Some(&home)),
+            root.display().to_string()
+        );
+        assert_eq!(
+            format_display_path(&etc_ssh, None),
+            etc_ssh.display().to_string()
+        );
+        assert_eq!(
+            format_display_path(&etc_ssh, Some(&root)),
+            etc_ssh.display().to_string()
+        );
+    }
+
+    #[test]
+    fn footer_displays_current_folder_and_preserves_status_notifications() {
+        let base = std::env::temp_dir().join(format!("lsi_ui_footer_path_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("hello.txt"), "hello\n").unwrap();
+
+        let args = Args::try_parse_from(["lsi", base.to_str().unwrap()]).unwrap();
+        let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
+        app.status_message = None;
+
+        let backend = TestBackend::new(100, 12);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        let row_text = |term: &Terminal<TestBackend>, y: u16| -> String {
+            let buf = term.backend().buffer();
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+
+        let expected_path = format_footer_path(&app.current_dir);
+
+        // Normal state: footer status line (y = 10) shows current folder, not entry perms
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let status_row = row_text(&terminal, 10);
+        assert!(status_row.contains(&expected_path));
+        assert!(!status_row.contains("-rw-"));
+
+        // Action notification state: status_message replaces path while active
+        app.status_message = Some("Copied 1 item".to_string());
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let notif_row = row_text(&terminal, 10);
+        assert!(notif_row.contains("Copied 1 item"));
+
+        // Empty directory still renders [0/0] and current folder
+        let empty_dir = base.join("empty");
+        fs::create_dir_all(&empty_dir).unwrap();
+        let empty_args = Args::try_parse_from(["lsi", empty_dir.to_str().unwrap()]).unwrap();
+        let mut empty_app = App::new_with_config(empty_args, LoadedConfig::default()).unwrap();
+        empty_app.status_message = None;
+        let expected_empty_path = format_footer_path(&empty_app.current_dir);
+
+        terminal.draw(|frame| draw(frame, &mut empty_app)).unwrap();
+        let empty_row = row_text(&terminal, 10);
+        assert!(empty_row.contains("[0/0]"));
+        assert!(empty_row.contains(&expected_empty_path));
 
         let _ = fs::remove_dir_all(&base);
     }

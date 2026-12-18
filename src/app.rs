@@ -1296,10 +1296,6 @@ impl App {
             }
             NormalAction::ToggleFooter => {
                 self.show_footer = !self.show_footer;
-                self.status_message = Some(format!(
-                    "Footer: {}",
-                    if self.show_footer { "shown" } else { "hidden" }
-                ));
                 AppAction::None
             }
             NormalAction::ToggleLong => {
