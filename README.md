@@ -19,7 +19,7 @@
 - **Fast navigation & live search**: Step through directories with cyclic vertical wrapping, jump back/forward in history, sort, and filter in real time with `/`.
 - **File operations**: Multi-select, copy/cut/paste, copy full path(s) to clipboard (`Y`, with inline `✓ path copied` feedback), move to Trash or permanently delete, create, and inline rename.
 - **Side-by-side previews & metadata pane**: Asynchronous syntax highlighting, inline images (Kitty, iTerm2, Sixel, half-blocks), video thumbnails, directory listings, and a configurable type-aware Metadata Pane for files, images/EXIF, PDFs, Office/OpenDocument files, and videos (`60%` / `40%` split, expanding to `40%` / `60%` when metadata columns are hidden).
-- **Custom openers, editor & shell integration**: Configure Yazi-style `[opener]` / `[open]` rules in `config.toml`, choose openers via the interactive **Open with…** modal.
+- **Custom openers, editor & shell integration**: Configure Yazi-style `[opener]` / `[open]` rules in `config.toml`, choose openers via the interactive **Open with…** modal, and use Fish, Bash, Zsh, or PowerShell `--cwd-file` wrappers to `cd` on exit.
 - **Customizable**: 7 built-in UI themes, 32 built-in syntax highlighting themes, plus optional `config.toml`, `themes/*.toml` (with customizable entry & selection text styles and inline `message_success` / `message_alert` colors), `themes/*.tmTheme`, and `keybinds.toml`.
 
 ## Prerequisites
