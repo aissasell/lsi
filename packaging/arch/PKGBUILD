@@ -1,7 +1,7 @@
 # Maintainer: Salem Ben Aissa <aissasell@gmail.com>
 
 pkgname=lsi
-pkgver=1.9.2
+pkgver=1.9.3
 pkgrel=1
 pkgdesc="An interactive eza-like terminal file explorer with Nerd Fonts and themes"
 arch=('x86_64' 'aarch64')
