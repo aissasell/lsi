@@ -74,6 +74,9 @@ pub struct Clipboard {
 /// Default display lifetime for transient per-entry inline row notifications.
 pub const ENTRY_MESSAGE_TTL: Duration = Duration::from_secs(2);
 
+/// Default lifetime of transient footer status notifications before auto-clearing.
+pub const STATUS_MESSAGE_TTL: Duration = Duration::from_secs(3);
+
 /// Semantic kind determining color styling for an inline entry notification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageKind {
@@ -168,6 +171,7 @@ pub struct App {
     pub rename_cursor: usize,
     pub rename_target: Option<PathBuf>,
     pub status_message: Option<String>,
+    pub(crate) status_message_expires_at: Option<Instant>,
 
     pub selected_paths: HashSet<PathBuf>,
     pub clipboard: Option<Clipboard>,
@@ -372,6 +376,7 @@ impl App {
             rename_cursor: 0,
             rename_target: None,
             status_message,
+            status_message_expires_at: None,
             selected_paths: HashSet::new(),
             clipboard: None,
             entry_messages: HashMap::new(),
@@ -571,12 +576,12 @@ impl App {
                     self.back_stack.push(current);
                     self.forward_stack.clear();
                 }
-                self.status_message = None;
+                self.clear_status_message();
             }
             Err(err) => {
                 self.current_dir = prev_dir;
                 self.search_query = prev_query;
-                self.status_message = Some(format!("Cannot open directory: {err}"));
+                self.set_status_message(format!("Cannot open directory: {err}"));
             }
         }
     }
@@ -584,7 +589,7 @@ impl App {
     /// Navigates up to the parent directory, selecting the folder we exited.
     pub fn go_parent(&mut self) {
         let Some(parent) = self.current_dir.parent().map(Path::to_path_buf) else {
-            self.status_message = Some("Already at filesystem root".to_string());
+            self.set_status_message("Already at filesystem root");
             return;
         };
         let child_name = self
@@ -597,7 +602,7 @@ impl App {
     /// Navigates back in history (`back_stack` -> `forward_stack`).
     pub fn go_back(&mut self) {
         let Some(prev) = self.back_stack.pop() else {
-            self.status_message = Some("No previous directory in history".to_string());
+            self.set_status_message("No previous directory in history");
             return;
         };
         let current = self.current_history_item();
@@ -608,11 +613,11 @@ impl App {
         match self.load_directory(prev.selected_name.as_deref()) {
             Ok(()) => {
                 self.forward_stack.push(current);
-                self.status_message = None;
+                self.clear_status_message();
             }
             Err(err) => {
                 self.current_dir = fallback_dir;
-                self.status_message = Some(format!("History target unavailable: {err}"));
+                self.set_status_message(format!("History target unavailable: {err}"));
             }
         }
     }
@@ -620,7 +625,7 @@ impl App {
     /// Navigates forward in history (`forward_stack` -> `back_stack`).
     pub fn go_forward(&mut self) {
         let Some(next) = self.forward_stack.pop() else {
-            self.status_message = Some("No forward directory in history".to_string());
+            self.set_status_message("No forward directory in history");
             return;
         };
         let current = self.current_history_item();
@@ -631,11 +636,11 @@ impl App {
         match self.load_directory(next.selected_name.as_deref()) {
             Ok(()) => {
                 self.back_stack.push(current);
-                self.status_message = None;
+                self.clear_status_message();
             }
             Err(err) => {
                 self.current_dir = fallback_dir;
-                self.status_message = Some(format!("History target unavailable: {err}"));
+                self.set_status_message(format!("History target unavailable: {err}"));
             }
         }
     }
@@ -662,7 +667,7 @@ impl App {
             let valid = collect_valid_targets(&self.all_entries, &targets);
             if valid.is_empty() {
                 self.selected_paths.clear();
-                self.status_message = Some("No valid items selected".to_string());
+                self.set_status_message("No valid items selected");
                 return AppAction::None;
             }
             if valid.len() == 1 {
@@ -704,7 +709,7 @@ impl App {
             if let Some(first) = choices.into_iter().next() {
                 return self.dispatch_opener(first, open_paths);
             }
-            self.status_message = Some(format!("No opener configured for {}", primary.name));
+            self.set_status_message(format!("No opener configured for {}", primary.name));
             return AppAction::None;
         }
 
@@ -719,7 +724,7 @@ impl App {
         }
 
         if entry.symlink_broken {
-            self.status_message = Some(format!("Broken symlink: {}", entry.name));
+            self.set_status_message(format!("Broken symlink: {}", entry.name));
             return AppAction::None;
         }
 
@@ -727,7 +732,7 @@ impl App {
         if let Some(first) = choices.into_iter().next() {
             self.dispatch_opener(first, vec![entry.path])
         } else {
-            self.status_message = Some(format!("No opener configured for {}", entry.name));
+            self.set_status_message(format!("No opener configured for {}", entry.name));
             AppAction::None
         }
     }
@@ -738,7 +743,7 @@ impl App {
             let collected = self.collect_target_paths();
             let valid = collect_valid_targets(&self.all_entries, &collected);
             if valid.is_empty() {
-                self.status_message = Some("No valid items selected".to_string());
+                self.set_status_message("No valid items selected");
                 return;
             }
             valid
@@ -747,7 +752,7 @@ impl App {
                 return;
             };
             if entry.symlink_broken {
-                self.status_message = Some(format!("Broken symlink: {}", entry.name));
+                self.set_status_message(format!("Broken symlink: {}", entry.name));
                 return;
             }
             vec![entry.path.clone()]
@@ -763,7 +768,7 @@ impl App {
 
         let choices = self.openers.resolve_for_entry(&primary);
         if choices.is_empty() {
-            self.status_message = Some(format!("No openers configured for {}", primary.name));
+            self.set_status_message(format!("No openers configured for {}", primary.name));
             return;
         }
 
@@ -784,7 +789,7 @@ impl App {
                 .filter(|p| !self.find_entry_by_path(p).is_some_and(|e| e.is_dir))
                 .collect();
             if files.is_empty() {
-                self.status_message = Some("No files selected to edit".to_string());
+                self.set_status_message("No files selected to edit");
                 return AppAction::None;
             }
             self.selected_paths.clear();
@@ -803,7 +808,7 @@ impl App {
         }
 
         if entry.symlink_broken {
-            self.status_message = Some(format!("Broken symlink: {}", entry.name));
+            self.set_status_message(format!("Broken symlink: {}", entry.name));
             return AppAction::None;
         }
 
@@ -842,7 +847,7 @@ impl App {
                         };
                     }
                     self.set_side_pane(SidePane::Preview);
-                    self.status_message = Some(format!(
+                    self.set_status_message(format!(
                         "No GUI display detected; previewing {label}"
                     ));
                     return AppAction::None;
@@ -857,13 +862,13 @@ impl App {
                             };
                         }
                         self.set_side_pane(SidePane::Preview);
-                        self.status_message = Some(format!(
+                        self.set_status_message(format!(
                             "Could not launch opener ({err}); previewing {label}"
                         ));
                         return AppAction::None;
                     }
                 }
-                self.status_message = Some(format!("Opened {label}"));
+                self.set_status_message(format!("Opened {label}"));
                 AppAction::None
             }
             ResolvedOpener::Command {
@@ -875,10 +880,10 @@ impl App {
                 let label = format_target_label(&paths);
                 match spawn_background_command(run, &paths, orphan) {
                     Ok(()) => {
-                        self.status_message = Some(format!("Opened {label} with {desc}"));
+                        self.set_status_message(format!("Opened {label} with {desc}"));
                     }
                     Err(err) => {
-                        self.status_message = Some(format!("Opener error ({desc}): {err}"));
+                        self.set_status_message(format!("Opener error ({desc}): {err}"));
                     }
                 }
                 AppAction::None
@@ -1048,7 +1053,7 @@ impl App {
         if Keybinds::matches(&self.keybinds.cancel_delete, key) {
             self.pending_delete.clear();
             self.input_mode = InputMode::Normal;
-            self.status_message = Some("Delete cancelled".to_string());
+            self.set_status_message("Delete cancelled");
             return AppAction::None;
         }
         AppAction::None
@@ -1141,7 +1146,7 @@ impl App {
             self.search_query.clear();
             self.input_mode = InputMode::Normal;
             self.refresh_visible_entries(None);
-            self.status_message = Some("Filter cleared".to_string());
+            self.set_status_message("Filter cleared");
             return AppAction::None;
         }
         if Keybinds::matches(&self.keybinds.search_confirm, key) {
@@ -1251,7 +1256,7 @@ impl App {
             NormalAction::ToggleHidden => {
                 self.show_hidden = !self.show_hidden;
                 self.refresh_visible_entries(None);
-                self.status_message = Some(format!(
+                self.set_status_message(format!(
                     "Hidden files: {}",
                     if self.show_hidden { "shown" } else { "hidden" }
                 ));
@@ -1288,7 +1293,7 @@ impl App {
             }
             NormalAction::ToggleBorders => {
                 self.show_borders = !self.show_borders;
-                self.status_message = Some(format!(
+                self.set_status_message(format!(
                     "Borders: {}",
                     if self.show_borders { "shown" } else { "hidden" }
                 ));
@@ -1344,7 +1349,7 @@ impl App {
             // Themes & sorting
             NormalAction::CycleTheme => {
                 self.theme_name = self.theme_name.next(self.custom_theme.is_some());
-                self.status_message = Some(format!("Theme: {}", self.active_theme_label()));
+                self.set_status_message(format!("Theme: {}", self.active_theme_label()));
                 if self.show_preview() {
                     self.update_preview(true);
                 }
@@ -1353,13 +1358,13 @@ impl App {
             NormalAction::CycleSort => {
                 self.sort_field = self.sort_field.next();
                 self.refresh_visible_entries(None);
-                self.status_message = Some(format!("Sort: {}", self.sort_field.as_str()));
+                self.set_status_message(format!("Sort: {}", self.sort_field.as_str()));
                 AppAction::None
             }
             NormalAction::ToggleReverseSort => {
                 self.sort_reverse = !self.sort_reverse;
                 self.refresh_visible_entries(None);
-                self.status_message = Some(format!(
+                self.set_status_message(format!(
                     "Sort order: {}",
                     if self.sort_reverse {
                         "descending"
@@ -1372,7 +1377,7 @@ impl App {
             NormalAction::ToggleDirsFirst => {
                 self.dirs_first = !self.dirs_first;
                 self.refresh_visible_entries(None);
-                self.status_message = Some(format!(
+                self.set_status_message(format!(
                     "Directories first: {}",
                     if self.dirs_first { "on" } else { "off" }
                 ));
@@ -1413,17 +1418,17 @@ impl App {
             NormalAction::Cancel => {
                 if !self.selected_paths.is_empty() {
                     self.selected_paths.clear();
-                    self.status_message = Some("Selection cleared".to_string());
+                    self.set_status_message("Selection cleared");
                     AppAction::None
                 } else if !self.search_query.is_empty() {
                     self.search_query.clear();
                     self.refresh_visible_entries(None);
-                    self.status_message = Some("Filter cleared".to_string());
+                    self.set_status_message("Filter cleared");
                     AppAction::None
                 } else if let Some(clip) = self.clipboard.take() {
-                    self.status_message = Some(match clip.mode {
-                        ClipboardMode::Copy => "Yank cancelled".to_string(),
-                        ClipboardMode::Cut => "Cut cancelled".to_string(),
+                    self.set_status_message(match clip.mode {
+                        ClipboardMode::Copy => "Yank cancelled",
+                        ClipboardMode::Cut => "Cut cancelled",
                     });
                     AppAction::None
                 } else {
@@ -1534,6 +1539,43 @@ impl App {
             .min()
     }
 
+    /// Sets a transient footer status notification that auto-clears after `STATUS_MESSAGE_TTL`.
+    pub fn set_status_message(&mut self, msg: impl Into<String>) {
+        self.status_message = Some(msg.into());
+        self.status_message_expires_at = Some(Instant::now() + STATUS_MESSAGE_TTL);
+    }
+
+    /// Clears any active footer status notification and its expiry deadline.
+    pub fn clear_status_message(&mut self) {
+        self.status_message = None;
+        self.status_message_expires_at = None;
+    }
+
+    /// Clears the active footer status notification if its TTL has elapsed.
+    /// Returns `true` if the status message was cleared.
+    pub fn prune_expired_status_message(&mut self) -> bool {
+        if self.status_message.is_none() {
+            self.status_message_expires_at = None;
+            return false;
+        }
+        let Some(expires_at) = self.status_message_expires_at else {
+            return false;
+        };
+        if Instant::now() >= expires_at {
+            self.status_message = None;
+            self.status_message_expires_at = None;
+            return true;
+        }
+        false
+    }
+
+    /// Returns the remaining duration until the active footer status notification expires.
+    pub fn next_status_message_expiry(&self) -> Option<Duration> {
+        self.status_message.as_ref()?;
+        let expires_at = self.status_message_expires_at?;
+        Some(expires_at.saturating_duration_since(Instant::now()))
+    }
+
     /// Formats targeted paths and passes the clipboard payload to `copy_fn`, updating `status_message` and row messages.
     pub fn copy_paths_with<F>(&mut self, copy_fn: F)
     where
@@ -1560,7 +1602,7 @@ impl App {
                     "✓ path copied",
                     Some(ENTRY_MESSAGE_TTL),
                 );
-                self.status_message = Some(if paths.len() == 1 {
+                self.set_status_message(if paths.len() == 1 {
                     format!("Copied path: {}", formatted[0])
                 } else {
                     format!("Copied {} paths", paths.len())
@@ -1573,7 +1615,7 @@ impl App {
                     "✗ copy failed",
                     Some(ENTRY_MESSAGE_TTL),
                 );
-                self.status_message = Some(format!("Clipboard error: {err}"));
+                self.set_status_message(format!("Clipboard error: {err}"));
             }
         }
     }
@@ -1598,7 +1640,7 @@ impl App {
             self.move_selection(1);
         }
         let count = self.selected_paths.len();
-        self.status_message = Some(if count == 0 {
+        self.set_status_message(if count == 0 {
             "Selection cleared".to_string()
         } else {
             format!("{count} item(s) selected")
@@ -1608,30 +1650,25 @@ impl App {
     fn yank_or_cut(&mut self, mode: ClipboardMode) {
         let targets = self.collect_target_paths();
         if targets.is_empty() {
-            self.status_message = Some("Nothing to select".to_string());
+            self.set_status_message("Nothing to select");
             return;
         }
-        let count = targets.len();
         self.selected_paths.clear();
-        let verb = match mode {
-            ClipboardMode::Copy => "Yanked",
-            ClipboardMode::Cut => "Cut",
-        };
         self.clipboard = Some(Clipboard {
             mode,
             paths: targets,
         });
-        self.status_message = Some(format!("{verb} {count} item(s)"));
+        self.clear_status_message();
     }
 
     fn paste_clipboard(&mut self) {
         let Some(clipboard) = self.clipboard.clone() else {
-            self.status_message = Some("Clipboard is empty".to_string());
+            self.set_status_message("Clipboard is empty");
             return;
         };
         if clipboard.paths.is_empty() {
             self.clipboard = None;
-            self.status_message = Some("Clipboard is empty".to_string());
+            self.set_status_message("Clipboard is empty");
             return;
         }
 
@@ -1682,7 +1719,7 @@ impl App {
         }
 
         if let Err(err) = self.load_directory(last_name.as_deref()) {
-            self.status_message = Some(format!("Paste completed, refresh failed: {err}"));
+            self.set_status_message(format!("Paste completed, refresh failed: {err}"));
             return;
         }
 
@@ -1690,7 +1727,7 @@ impl App {
             ClipboardMode::Copy => "Copied",
             ClipboardMode::Cut => "Moved",
         };
-        self.status_message = Some(format_batch_status(
+        self.set_status_message(format_batch_status(
             action_word,
             succeeded,
             skipped,
@@ -1727,7 +1764,7 @@ impl App {
         if let Some(first_err) = errors.first() {
             msg = format!("{msg} ({} error(s): {first_err})", errors.len());
         }
-        self.status_message = Some(msg);
+        self.set_status_message(msg);
     }
 
     fn request_permanent_delete(&mut self) {
@@ -1764,7 +1801,7 @@ impl App {
         if let Some(first_err) = errors.first() {
             msg = format!("{msg} ({} error(s): {first_err})", errors.len());
         }
-        self.status_message = Some(msg);
+        self.set_status_message(msg);
     }
 
     fn handle_create_item_key(&mut self, key: KeyEvent) -> AppAction {
@@ -1774,7 +1811,7 @@ impl App {
         if Keybinds::matches(&self.keybinds.create_cancel, key) {
             self.create_input.clear();
             self.input_mode = InputMode::Normal;
-            self.status_message = Some("Create cancelled".to_string());
+            self.set_status_message("Create cancelled");
             return AppAction::None;
         }
         if Keybinds::matches(&self.keybinds.create_confirm, key) {
@@ -1803,7 +1840,7 @@ impl App {
     fn create_from_input(&mut self) {
         let trimmed = self.create_input.trim();
         if trimmed.is_empty() {
-            self.status_message = Some("Create cancelled (empty name)".to_string());
+            self.set_status_message("Create cancelled (empty name)");
             return;
         }
         let is_dir = trimmed.ends_with('/');
@@ -1815,18 +1852,18 @@ impl App {
                     .and_then(|rel| rel.components().next())
                     .map(|c| c.as_os_str().to_string_lossy().into_owned());
                 if let Err(err) = self.load_directory(top_level.as_deref()) {
-                    self.status_message = Some(format!("Created, reload failed: {err}"));
+                    self.set_status_message(format!("Created, reload failed: {err}"));
                 } else {
                     let kind = if is_dir { "folder" } else { "file" };
                     let rel_display = created
                         .strip_prefix(&self.current_dir)
                         .unwrap_or(&created)
                         .display();
-                    self.status_message = Some(format!("Created {kind}: {rel_display}"));
+                    self.set_status_message(format!("Created {kind}: {rel_display}"));
                 }
             }
             Err(err) => {
-                self.status_message = Some(format!("Create failed: {err}"));
+                self.set_status_message(format!("Create failed: {err}"));
             }
         }
     }
@@ -1839,9 +1876,9 @@ impl App {
 
     fn refresh_directory(&mut self) {
         if let Err(err) = self.load_directory(None) {
-            self.status_message = Some(format!("Refresh failed: {err}"));
+            self.set_status_message(format!("Refresh failed: {err}"));
         } else {
-            self.status_message = Some("Directory refreshed".to_string());
+            self.set_status_message("Directory refreshed");
         }
     }
 
@@ -1850,7 +1887,7 @@ impl App {
             .selected_entry()
             .map(|entry| (entry.path.clone(), entry.name.clone()))
         else {
-            self.status_message = Some("Nothing to rename".to_string());
+            self.set_status_message("Nothing to rename");
             return;
         };
         self.rename_target = Some(path);
@@ -1874,7 +1911,7 @@ impl App {
             self.rename_cursor = 0;
             self.rename_target = None;
             self.input_mode = InputMode::Normal;
-            self.status_message = Some("Rename cancelled".to_string());
+            self.set_status_message("Rename cancelled");
             return AppAction::None;
         }
         if Keybinds::matches(&self.keybinds.rename_confirm, key) {
@@ -1941,11 +1978,11 @@ impl App {
         };
         let trimmed = self.rename_input.trim().to_string();
         if trimmed.is_empty() {
-            self.status_message = Some("Rename cancelled (empty name)".to_string());
+            self.set_status_message("Rename cancelled (empty name)");
             return;
         }
         if old_path.file_name().and_then(|n| n.to_str()) == Some(trimmed.as_str()) {
-            self.status_message = Some("Rename unchanged".to_string());
+            self.set_status_message("Rename unchanged");
             return;
         }
 
@@ -1965,13 +2002,13 @@ impl App {
                     self.dir_selection_memory.insert(new_path, mem);
                 }
                 if let Err(err) = self.load_directory(Some(&trimmed)) {
-                    self.status_message = Some(format!("Renamed, reload failed: {err}"));
+                    self.set_status_message(format!("Renamed, reload failed: {err}"));
                 } else {
-                    self.status_message = Some(format!("Renamed to: {trimmed}"));
+                    self.set_status_message(format!("Renamed to: {trimmed}"));
                 }
             }
             Err(err) => {
-                self.status_message = Some(format!("Rename failed: {err}"));
+                self.set_status_message(format!("Rename failed: {err}"));
             }
         }
     }
@@ -1995,7 +2032,7 @@ impl App {
 
     fn reload_after_removal(&mut self, prev_idx: usize, prev_name: Option<&str>) {
         if let Err(err) = self.load_directory(None) {
-            self.status_message = Some(format!("Reload failed: {err}"));
+            self.set_status_message(format!("Reload failed: {err}"));
             return;
         }
         if self.visible_entries.is_empty() {
@@ -2055,7 +2092,7 @@ impl App {
         self.open_with_targets.clear();
         self.open_with_choices.clear();
         self.open_with_selected = 0;
-        self.status_message = None;
+        self.clear_status_message();
         self.selected_paths.clear();
         self.clipboard = None;
         self.entry_messages.clear();
@@ -3892,6 +3929,42 @@ prepend_rules = [
         app.set_entry_message(one, MessageKind::Success, "transient", None);
         app.prepare_list_on_exit();
         assert!(app.entry_messages.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn status_message_auto_expires_and_yank_cut_omit_footer_message() {
+        let root = make_test_tree();
+        let args = Args::try_parse_from(["lsi", root.to_str().unwrap()]).unwrap();
+        let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
+
+        app.set_status_message("Directory refreshed");
+        assert_eq!(app.status_message.as_deref(), Some("Directory refreshed"));
+        assert!(app.status_message_expires_at.is_some());
+        assert!(app.next_status_message_expiry().is_some());
+        assert!(!app.prune_expired_status_message());
+
+        // Move deadline into the past and confirm auto-clear
+        app.status_message_expires_at = Some(Instant::now() - Duration::from_secs(1));
+        assert!(app.prune_expired_status_message());
+        assert!(app.status_message.is_none());
+        assert!(app.status_message_expires_at.is_none());
+        assert!(app.next_status_message_expiry().is_none());
+
+        // Yank ('y') sets clipboard without populating footer status_message
+        app.set_status_message("Old message");
+        app.handle_key(KeyEvent::from(KeyCode::Char('y')));
+        assert_eq!(app.clipboard.as_ref().unwrap().mode, ClipboardMode::Copy);
+        assert!(app.status_message.is_none());
+        assert!(app.status_message_expires_at.is_none());
+
+        // Cut ('x') sets clipboard without populating footer status_message
+        app.set_status_message("Old message");
+        app.handle_key(KeyEvent::from(KeyCode::Char('x')));
+        assert_eq!(app.clipboard.as_ref().unwrap().mode, ClipboardMode::Cut);
+        assert!(app.status_message.is_none());
+        assert!(app.status_message_expires_at.is_none());
 
         let _ = fs::remove_dir_all(&root);
     }

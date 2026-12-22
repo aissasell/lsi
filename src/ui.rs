@@ -8,7 +8,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Cell, Clear, Paragraph, Row, Table, Wrap};
 use ratatui::Frame;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{App, ClipboardMode, EntryMessage, InputMode, MessageKind, SidePane};
 use crate::fs_entry::{format_permissions, format_size, format_time, FileEntry};
@@ -1031,6 +1031,38 @@ fn format_footer_path(path: &Path) -> String {
     path.display().to_string()
 }
 
+fn truncate_path_left(path: &str, max_width: usize) -> String {
+    if path.width() <= max_width {
+        return path.to_string();
+    }
+    if max_width == 0 {
+        return String::new();
+    }
+    if max_width == 1 {
+        return "…".to_string();
+    }
+
+    let budget = max_width - 1;
+    let mut used = 0_usize;
+    let mut start_byte = path.len();
+    for (idx, ch) in path.char_indices().rev() {
+        let w = ch.width().unwrap_or(0);
+        if used + w > budget {
+            break;
+        }
+        used += w;
+        start_byte = idx;
+    }
+
+    let tail = &path[start_byte..];
+    if let Some(sep_idx) = tail.find(['/', '\\']) {
+        if sep_idx + 1 < tail.len() {
+            return format!("…{}", &tail[sep_idx..]);
+        }
+    }
+    format!("…{tail}")
+}
+
 fn render_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, compact: bool) {
     let kb = &app.keybinds;
     let status_line = if app.input_mode == InputMode::Search {
@@ -1178,29 +1210,39 @@ fn render_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, compac
             spans.push(Span::styled(label, Style::default().fg(color)));
         }
 
+        let compact_hints = if compact {
+            Some(format!(
+                "   {}:Quit(cd)  {}/{}:Quit  {}:Help",
+                Keybinds::primary_short(&kb.quit_cd),
+                Keybinds::primary_short(&kb.quit),
+                Keybinds::primary_short(&kb.cancel),
+                Keybinds::primary_short(&kb.toggle_help),
+            ))
+        } else {
+            None
+        };
+
         if let Some(msg) = &app.status_message {
             spans.push(Span::styled(
                 msg.clone(),
                 Style::default().fg(theme.code_fg),
             ));
         } else {
-            spans.push(Span::styled(
-                format_footer_path(&app.current_dir),
-                Style::default().fg(theme.footer_fg),
-            ));
+            let prefix_width: usize = spans.iter().map(|s| s.content.width()).sum();
+            let suffix_width: usize = compact_hints.as_deref().map_or(0, UnicodeWidthStr::width);
+            let available = usize::from(area.width).saturating_sub(prefix_width + suffix_width);
+            let full_path = format_footer_path(&app.current_dir);
+            let display_path = truncate_path_left(&full_path, available);
+            if !display_path.is_empty() {
+                spans.push(Span::styled(
+                    display_path,
+                    Style::default().fg(theme.footer_fg),
+                ));
+            }
         }
 
-        if compact {
-            spans.push(Span::styled(
-                format!(
-                    "   {}:Quit(cd)  {}/{}:Quit  {}:Help",
-                    Keybinds::primary_short(&kb.quit_cd),
-                    Keybinds::primary_short(&kb.quit),
-                    Keybinds::primary_short(&kb.cancel),
-                    Keybinds::primary_short(&kb.toggle_help),
-                ),
-                Style::default().fg(theme.muted),
-            ));
+        if let Some(hints) = compact_hints {
+            spans.push(Span::styled(hints, Style::default().fg(theme.muted)));
         }
 
         Line::from(spans)
@@ -2604,7 +2646,43 @@ toggle_help = "F1"
         assert!(empty_row.contains("[0/0]"));
         assert!(empty_row.contains(&expected_empty_path));
 
+        // Narrow terminal left-truncates long nested path and preserves the leaf folder
+        let deep_dir = base
+            .join("very-long-parent-segment")
+            .join("another-long-segment")
+            .join("target-leaf");
+        fs::create_dir_all(&deep_dir).unwrap();
+        let deep_args = Args::try_parse_from(["lsi", deep_dir.to_str().unwrap()]).unwrap();
+        let mut deep_app = App::new_with_config(deep_args, LoadedConfig::default()).unwrap();
+        deep_app.status_message = None;
+        let mut narrow_term = Terminal::new(TestBackend::new(34, 12)).unwrap();
+        narrow_term.draw(|frame| draw(frame, &mut deep_app)).unwrap();
+        let narrow_row = row_text(&narrow_term, 10);
+        assert!(narrow_row.contains('…'));
+        assert!(narrow_row.contains("target-leaf"));
+
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn truncates_long_footer_paths_from_the_left() {
+        let short = "~/Projects/lsi";
+        assert_eq!(truncate_path_left(short, 40), short);
+        assert_eq!(truncate_path_left(short, short.width()), short);
+        assert_eq!(truncate_path_left(short, 0), "");
+        assert_eq!(truncate_path_left(short, 1), "…");
+
+        let deep = "~/Projects/org/monorepo/packages/web/src/components";
+        let truncated = truncate_path_left(deep, 22);
+        assert!(truncated.starts_with("…/"));
+        assert!(truncated.ends_with("/components"));
+        assert!(truncated.width() <= 22);
+
+        let single = "abcdefghijklmnopqrstuvwxyz";
+        let single_trunc = truncate_path_left(single, 10);
+        assert!(single_trunc.starts_with('…'));
+        assert_eq!(single_trunc.width(), 10);
+        assert!(single_trunc.ends_with("rstuvwxyz"));
     }
 
     fn strip_ansi(input: &str) -> String {

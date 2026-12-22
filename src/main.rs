@@ -119,6 +119,7 @@ fn run_event_loop(app: &mut App, emitted_cwd_osc: &mut bool) -> Result<QuitOutco
         let preview_updated = app.poll_preview_results();
         let metadata_updated = app.poll_metadata_results();
         let messages_pruned = app.prune_expired_entry_messages();
+        let status_pruned = app.prune_expired_status_message();
         let cleared_graphics = app.take_pending_graphics_clear();
         if cleared_graphics {
             clear_terminal_graphics(&mut io::stdout(), app.uses_kitty_graphics())?;
@@ -127,6 +128,7 @@ fn run_event_loop(app: &mut App, emitted_cwd_osc: &mut bool) -> Result<QuitOutco
         if preview_updated
             || metadata_updated
             || messages_pruned
+            || status_pruned
             || cleared_graphics
             || (showing_loading != was_showing_loading)
         {
@@ -154,7 +156,16 @@ fn run_event_loop(app: &mut App, emitted_cwd_osc: &mut bool) -> Result<QuitOutco
         }
 
         let worker_busy = app.preview_in_flight || app.metadata_in_flight;
-        let poll_timeout = match (worker_busy, app.next_entry_message_expiry()) {
+        let next_expiry = match (
+            app.next_entry_message_expiry(),
+            app.next_status_message_expiry(),
+        ) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let poll_timeout = match (worker_busy, next_expiry) {
             (true, Some(rem)) => {
                 Some(Duration::from_millis(16).min(rem.max(Duration::from_millis(1))))
             }
@@ -229,15 +240,15 @@ fn run_event_loop(app: &mut App, emitted_cwd_osc: &mut bool) -> Result<QuitOutco
                             format!("{} items", paths.len())
                         };
                         if let Err(err) = run_result {
-                            app.status_message = Some(format!("Opener error: {err}"));
+                            app.set_status_message(format!("Opener error: {err}"));
                         } else if let Err(err) = app.load_directory(None) {
-                            app.status_message = Some(format!("Reload error: {err}"));
+                            app.set_status_message(format!("Reload error: {err}"));
                         } else {
                             let verb = match opener {
                                 ResolvedOpener::BuiltinEdit => "Edited",
                                 _ => "Opened",
                             };
-                            app.status_message = Some(format!("{verb} {target_label}"));
+                            app.set_status_message(format!("{verb} {target_label}"));
                         }
 
                         current_height = app.desired_inline_height();

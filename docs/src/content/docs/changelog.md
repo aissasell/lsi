@@ -9,7 +9,8 @@ All notable changes to `lsi` are documented on this page.
 
 ### Changed
 
-- **Current directory in footer status bar (`src/ui.rs`)**: Replaced the selected entry's permissions, size, ownership, and modified timestamp in the footer status line with the current directory path (shortening `$HOME` / `%USERPROFILE%` prefixes to `~`), while preserving action notifications and status badges.
+- **Current directory in footer status bar (`src/ui.rs`)**: Replaced the selected entry's permissions, size, ownership, and modified timestamp in the footer status line with the current directory path (shortening `$HOME` / `%USERPROFILE%` prefixes to `~` and left-truncating long paths to `…/subdir/leaf` so the active folder stays visible), while preserving action notifications and status badges.
+- **Auto-clearing footer notifications & yank/cut cleanup (`src/app.rs`, `src/main.rs`)**: Added a 3-second TTL (`STATUS_MESSAGE_TTL`) so transient footer status notifications automatically clear back to the current directory path (keeping startup config warnings visible), and removed redundant `"Yanked N item(s)"` / `"Cut N item(s)"` footer status messages since inline `+`/`✂` markers and `[N yanked]`/`[N cut]` badges already indicate clipboard state.
 
 ### Fixed
 
