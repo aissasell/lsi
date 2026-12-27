@@ -34,8 +34,8 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
  <Card title="Shell Integration & CWD Sync" icon="rocket">
   Use <code>--cwd-file</code> with a Fish, Bash, Zsh, or PowerShell wrapper to <code>cd</code> on exit with <code>q</code> (or <code>Q</code> / <code>Esc</code> without changing directory), plus automatic <code>OSC 7</code> / <code>OSC 9;9</code> working-directory sync when launching blocking openers so new split panes open in the browsed folder.
  </Card>
- <Card title="Live Preview & Filtering" icon="magnifier">
-  Toggle an async preview pane with <code>v</code> or <code>Tab</code> (<code>syntect</code> highlighting, inline images, video thumbnails, <code>J</code>/<code>K</code> scroll), and filter entries live with <code>/</code>.
+ <Card title="Live Preview, Metadata & Search" icon="magnifier">
+  Toggle an async preview pane with <code>v</code> or <code>Tab</code> (<code>syntect</code> highlighting, inline images, video thumbnails, <code>J</code>/<code>K</code> scroll) or metadata pane with <code>m</code>, filter the current folder with <code>/</code>, and search recursively across subfolders with <code>f</code>.
  </Card>
  <Card title="TOML Configuration, Keybindings & Themes" icon="setting">
   Customize defaults in <code>~/.config/lsi/config.toml</code>, remap any shortcut in <code>~/.config/lsi/keybinds.toml</code>, and store named custom palettes (entry text styles and <code>message_success</code> / <code>message_alert</code> inline notification colors) in <code>~/.config/lsi/themes/</code> alongside 7 built-in themes.
