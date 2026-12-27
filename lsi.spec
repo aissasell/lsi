@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           lsi
-Version:        1.9.3
+Version:        1.10.0
 Release:        1%{?dist}
 Summary:        An interactive eza-like terminal file explorer with Nerd Fonts and themes
 
@@ -47,6 +47,9 @@ install -Dpm 0755 target/release/%{name} %{buildroot}%{_bindir}/%{name}
 %{_bindir}/%{name}
 
 %changelog
+* Sun Dec 27 2026 Salem Ben Aissa <aissasell@gmail.com> - 1.10.0-1
+- Release 1.10.0 (non-blocking recursive folder and subfolder search with fuzzy/substring ranking and .gitignore support)
+
 * Tue Dec 22 2026 Salem Ben Aissa <aissasell@gmail.com> - 1.9.3-1
 - Release 1.9.3 (footer current-directory display, auto-clearing notifications, and Windows/PowerShell path fixes)
 
