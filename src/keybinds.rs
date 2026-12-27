@@ -224,6 +224,7 @@ pub enum NormalAction {
     ToggleReverseSort,
     ToggleDirsFirst,
     Search,
+    Find,
     Cancel,
     ToggleHelp,
     QuitCd,
@@ -295,6 +296,10 @@ pub struct Keybinds {
     pub search: Vec<KeyCombo>,
     pub search_confirm: Vec<KeyCombo>,
     pub search_cancel: Vec<KeyCombo>,
+    pub find: Vec<KeyCombo>,
+    pub find_confirm: Vec<KeyCombo>,
+    pub find_cancel: Vec<KeyCombo>,
+    pub find_toggle_ignore: Vec<KeyCombo>,
     pub cancel: Vec<KeyCombo>,
     pub toggle_help: Vec<KeyCombo>,
     pub close_help: Vec<KeyCombo>,
@@ -361,6 +366,10 @@ impl Default for Keybinds {
             search: parse_defaults(&["/"]),
             search_confirm: parse_defaults(&["Enter"]),
             search_cancel: parse_defaults(&["Esc"]),
+            find: parse_defaults(&["f"]),
+            find_confirm: parse_defaults(&["Enter"]),
+            find_cancel: parse_defaults(&["Esc"]),
+            find_toggle_ignore: parse_defaults(&["Alt+i"]),
             cancel: parse_defaults(&["Esc"]),
             toggle_help: parse_defaults(&["?"]),
             close_help: parse_defaults(&["Esc", "Enter"]),
@@ -436,6 +445,10 @@ struct KeybindsConfig {
     search: Option<KeySpecList>,
     search_confirm: Option<KeySpecList>,
     search_cancel: Option<KeySpecList>,
+    find: Option<KeySpecList>,
+    find_confirm: Option<KeySpecList>,
+    find_cancel: Option<KeySpecList>,
+    find_toggle_ignore: Option<KeySpecList>,
     cancel: Option<KeySpecList>,
     toggle_help: Option<KeySpecList>,
     close_help: Option<KeySpecList>,
@@ -539,6 +552,13 @@ impl Keybinds {
             resolve_field(cfg.search_confirm, defaults.search_confirm)?;
         let (mut search_cancel, o_search_cancel) =
             resolve_field(cfg.search_cancel, defaults.search_cancel)?;
+        let (mut find, o_find) = resolve_field(cfg.find, defaults.find)?;
+        let (mut find_confirm, o_find_confirm) =
+            resolve_field(cfg.find_confirm, defaults.find_confirm)?;
+        let (mut find_cancel, o_find_cancel) =
+            resolve_field(cfg.find_cancel, defaults.find_cancel)?;
+        let (mut find_toggle_ignore, o_find_toggle_ignore) =
+            resolve_field(cfg.find_toggle_ignore, defaults.find_toggle_ignore)?;
         let (mut cancel, o_cancel) = resolve_field(cfg.cancel, defaults.cancel)?;
         let (mut toggle_help, o_toggle_help) =
             resolve_field(cfg.toggle_help, defaults.toggle_help)?;
@@ -591,6 +611,7 @@ impl Keybinds {
             (&mut toggle_reverse_sort, o_toggle_reverse_sort),
             (&mut toggle_dirs_first, o_toggle_dirs_first),
             (&mut search, o_search),
+            (&mut find, o_find),
             (&mut cancel, o_cancel),
             (&mut toggle_help, o_toggle_help),
             (&mut quit_cd, o_quit_cd),
@@ -606,6 +627,12 @@ impl Keybinds {
         strip_overridden_from_defaults(&mut [
             (&mut search_confirm, o_search_confirm),
             (&mut search_cancel, o_search_cancel),
+        ]);
+
+        strip_overridden_from_defaults(&mut [
+            (&mut find_confirm, o_find_confirm),
+            (&mut find_cancel, o_find_cancel),
+            (&mut find_toggle_ignore, o_find_toggle_ignore),
         ]);
 
         strip_overridden_from_defaults(&mut [
@@ -670,6 +697,10 @@ impl Keybinds {
             search,
             search_confirm,
             search_cancel,
+            find,
+            find_confirm,
+            find_cancel,
+            find_toggle_ignore,
             cancel,
             toggle_help,
             close_help,
@@ -726,7 +757,7 @@ impl Keybinds {
             .unwrap_or_else(|| "-".to_string())
     }
 
-    fn normal_bindings(&self) -> [(&[KeyCombo], NormalAction); 46] {
+    fn normal_bindings(&self) -> [(&[KeyCombo], NormalAction); 47] {
         [
             (&self.quit_cd, NormalAction::QuitCd),
             (&self.exit_list, NormalAction::ExitList),
@@ -772,6 +803,7 @@ impl Keybinds {
             (&self.preview_scroll_down, NormalAction::PreviewScrollDown),
             (&self.preview_scroll_up, NormalAction::PreviewScrollUp),
             (&self.search, NormalAction::Search),
+            (&self.find, NormalAction::Find),
             (&self.cancel, NormalAction::Cancel),
             (&self.toggle_help, NormalAction::ToggleHelp),
         ]
@@ -1005,6 +1037,10 @@ toggle_dirs_first = "d"
 search = "/"
 search_confirm = "Enter"
 search_cancel = "Esc"
+find = "f"
+find_confirm = "Enter"
+find_cancel = "Esc"
+find_toggle_ignore = "Alt+i"
 cancel = "Esc"
 toggle_help = "?"
 close_help = ["Esc", "Enter"]

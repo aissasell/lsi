@@ -258,7 +258,11 @@ fn platform_entry_attrs(
     (mode, 0, 0, is_executable, is_hidden)
 }
 
-fn build_file_entry(name: String, path: PathBuf, cache: &mut IdentityCache) -> Option<FileEntry> {
+pub(crate) fn build_file_entry(
+    name: String,
+    path: PathBuf,
+    cache: &mut IdentityCache,
+) -> Option<FileEntry> {
     let link_meta = fs::symlink_metadata(&path).ok()?;
     let file_type = link_meta.file_type();
     let is_symlink = file_type.is_symlink();

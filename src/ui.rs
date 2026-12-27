@@ -66,6 +66,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else if matches!(
         app.input_mode,
         InputMode::Search
+            | InputMode::Find
             | InputMode::ConfirmDelete
             | InputMode::CreateItem
             | InputMode::RenameItem
@@ -133,10 +134,12 @@ pub fn write_listing<W: Write>(app: &App, out: &mut W) -> io::Result<()> {
     let theme = app.theme();
 
     if app.visible_entries.is_empty() {
-        let empty_hint = if app.search_query.is_empty() {
-            " (empty directory) "
-        } else {
+        let empty_hint = if app.find_active && app.find_in_flight {
+            " (searching…) "
+        } else if app.find_active || !app.search_query.is_empty() {
             " (no matching entries) "
+        } else {
+            " (empty directory) "
         };
         let line = Line::from(Span::styled(empty_hint, Style::default().fg(theme.muted)));
         write_styled_line(&line, out)?;
@@ -271,7 +274,15 @@ pub fn write_listing<W: Write>(app: &App, out: &mut W) -> io::Result<()> {
             write_padded_cell(&time_line, time_w, false, out)?;
             out.write_all(b" ")?;
         }
-        let name = name_line(entry, app.show_icons, &theme);
+        let name = name_line_marked(
+            entry,
+            app.show_icons,
+            false,
+            None,
+            None,
+            app.find_rel_dir(&entry.path),
+            &theme,
+        );
         write_styled_line(&name, out)?;
         out.write_all(b"\n")?;
     }
@@ -437,10 +448,12 @@ fn render_table(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, sho
         .collect();
 
     let empty_hint = if app.visible_entries.is_empty() {
-        if app.search_query.is_empty() {
-            " (empty directory) "
-        } else {
+        if app.find_active && app.find_in_flight {
+            " (searching…) "
+        } else if app.find_active || !app.search_query.is_empty() {
             " (no matching entries) "
+        } else {
+            " (empty directory) "
         }
     } else {
         ""
@@ -518,6 +531,7 @@ fn render_table(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, sho
                                 is_selected,
                                 clip_mode,
                                 None,
+                                app.find_rel_dir(&entry.path),
                                 theme,
                             )
                             .width() as u16;
@@ -590,6 +604,7 @@ fn build_entry_row<'a>(
         is_selected,
         clip_mode,
         entry_message,
+        app.find_rel_dir(&entry.path),
         theme,
     )));
     Row::new(cells)
@@ -635,7 +650,7 @@ fn size_line<'a>(entry: &FileEntry, theme: &Theme) -> Line<'a> {
 }
 
 fn name_line<'a>(entry: &FileEntry, show_icons: bool, theme: &Theme) -> Line<'a> {
-    name_line_marked(entry, show_icons, false, None, None, theme)
+    name_line_marked(entry, show_icons, false, None, None, None, theme)
 }
 
 fn name_line_marked<'a>(
@@ -644,6 +659,7 @@ fn name_line_marked<'a>(
     is_selected: bool,
     clip_mode: Option<ClipboardMode>,
     entry_message: Option<&EntryMessage>,
+    rel_dir: Option<&str>,
     theme: &Theme,
 ) -> Line<'a> {
     let icon = get_icon(entry, show_icons);
@@ -676,6 +692,13 @@ fn name_line_marked<'a>(
         spans.push(Span::styled(
             format!("{} ", icon.glyph),
             Style::default().fg(color),
+        ));
+    }
+
+    if let Some(dir_prefix) = rel_dir.filter(|d| !d.is_empty()) {
+        spans.push(Span::styled(
+            dir_prefix.to_string(),
+            Style::default().fg(theme.muted),
         ));
     }
 
@@ -1087,6 +1110,41 @@ fn render_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, compac
                 Style::default().fg(theme.muted),
             ),
         ])
+    } else if app.input_mode == InputMode::Find {
+        let scope = if app.find_respect_gitignore {
+            "gitignore"
+        } else {
+            "all"
+        };
+        let count_label = if app.find_in_flight {
+            format!("searching… {}", app.visible_entries.len())
+        } else if app.find_truncated {
+            format!("{}+", app.visible_entries.len())
+        } else {
+            format!("{}", app.visible_entries.len())
+        };
+        Line::from(vec![
+            Span::styled(
+                " FIND ",
+                Style::default()
+                    .bg(theme.accent)
+                    .fg(theme.selected_fg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {}▌", app.find_query),
+                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(
+                    "   [{count_label} · {scope}]  ({}: lock, {}: ignore, {}: cancel)",
+                    Keybinds::primary_short(&kb.find_confirm),
+                    Keybinds::primary_short(&kb.find_toggle_ignore),
+                    Keybinds::primary_short(&kb.find_cancel),
+                ),
+                Style::default().fg(theme.muted),
+            ),
+        ])
     } else if app.input_mode == InputMode::CreateItem {
         let kind_hint = if app.create_input.trim_end().ends_with('/') {
             "folder"
@@ -1189,6 +1247,27 @@ fn render_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, compac
                 .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
         )];
+
+        if app.find_active {
+            let suffix = if app.find_in_flight {
+                "…"
+            } else if app.find_truncated {
+                "+"
+            } else {
+                ""
+            };
+            let label = if app.find_query.is_empty() {
+                format!("[find{suffix}] ")
+            } else {
+                format!("[find: \"{}\"{suffix}] ", app.find_query)
+            };
+            spans.push(Span::styled(
+                label,
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
 
         if !app.selected_paths.is_empty() {
             spans.push(Span::styled(
@@ -1450,8 +1529,12 @@ fn render_help_modal(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect
         ),
         (Keybinds::format_short(&kb.search), "Live filter entries"),
         (
+            Keybinds::format_short(&kb.find),
+            "Recursive search (subfolders)",
+        ),
+        (
             Keybinds::format_short(&kb.cancel),
-            "Clear selection / filter / yank-cut / quit",
+            "Clear selection / filter / find / yank-cut / quit",
         ),
         (
             Keybinds::format_short(&kb.quit_cd),
@@ -2683,6 +2766,50 @@ toggle_help = "F1"
         assert!(single_trunc.starts_with('…'));
         assert_eq!(single_trunc.width(), 10);
         assert!(single_trunc.ends_with("rstuvwxyz"));
+    }
+
+    #[test]
+    fn renders_find_prompt_relative_paths_and_locked_badge() {
+        let base = std::env::temp_dir().join(format!("lsi_ui_find_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("sub/deep")).unwrap();
+        fs::write(base.join("sub/deep/needle.rs"), "fn main() {}\n").unwrap();
+
+        let args = Args::try_parse_from(["lsi", base.to_str().unwrap()]).unwrap();
+        let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
+        app.handle_key(KeyEvent::from(KeyCode::Char('f')));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while app.find_in_flight && std::time::Instant::now() < deadline {
+            app.poll_find_results();
+            if app.find_in_flight {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        assert!(!app.find_in_flight);
+
+        for ch in "needle".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(ch)));
+        }
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let find_out = buffer_to_string(&terminal);
+        assert!(find_out.contains("FIND"));
+        assert!(find_out.contains("needle"));
+        assert!(find_out.contains("gitignore"));
+        assert!(find_out.contains("sub/deep/"));
+        assert!(find_out.contains("needle.rs"));
+
+        // Lock results with Enter and verify footer badge + relative path remain visible
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let locked_out = buffer_to_string(&terminal);
+        assert!(locked_out.contains("[find: \"needle\"]"));
+        assert!(locked_out.contains("sub/deep/"));
+        assert!(locked_out.contains("needle.rs"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     fn strip_ansi(input: &str) -> String {

@@ -5,6 +5,12 @@ All notable changes to `lsi` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Recursive folder & subfolder search (`src/search.rs`, `src/app.rs`, `src/ui.rs`, `src/keybinds.rs`, `src/fs_entry.rs`, `src/main.rs`)**: Added non-blocking recursive search via `f` (`find`) that streams breadth-first matches from the current folder and all subfolders directly into the main table (showing dimmed relative parent paths alongside full Preview/Metadata side panes and file operations). Features ranked substring + fuzzy multi-term scoring, live `Alt+i` (`find_toggle_ignore`) toggling of `.gitignore` filtering, `show_hidden` (`.`) support, `.git` exclusion, symlink-cycle safety, `Enter` to lock results, and `Esc` to clear.
+
 ## [1.9.3] - 2026-12-22
 
 ### Changed

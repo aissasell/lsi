@@ -9,6 +9,7 @@ mod keybinds;
 mod metadata;
 mod openers;
 mod preview;
+mod search;
 mod term_cwd;
 mod theme;
 mod ui;
@@ -118,6 +119,7 @@ fn run_event_loop(app: &mut App, emitted_cwd_osc: &mut bool) -> Result<QuitOutco
         app.ensure_image_picker_ready();
         let preview_updated = app.poll_preview_results();
         let metadata_updated = app.poll_metadata_results();
+        let find_updated = app.poll_find_results();
         let messages_pruned = app.prune_expired_entry_messages();
         let status_pruned = app.prune_expired_status_message();
         let cleared_graphics = app.take_pending_graphics_clear();
@@ -127,6 +129,7 @@ fn run_event_loop(app: &mut App, emitted_cwd_osc: &mut bool) -> Result<QuitOutco
         let showing_loading = app.should_show_preview_loading();
         if preview_updated
             || metadata_updated
+            || find_updated
             || messages_pruned
             || status_pruned
             || cleared_graphics
@@ -155,7 +158,7 @@ fn run_event_loop(app: &mut App, emitted_cwd_osc: &mut bool) -> Result<QuitOutco
             was_showing_loading = app.should_show_preview_loading();
         }
 
-        let worker_busy = app.preview_in_flight || app.metadata_in_flight;
+        let worker_busy = app.preview_in_flight || app.metadata_in_flight || app.find_in_flight;
         let next_expiry = match (
             app.next_entry_message_expiry(),
             app.next_status_message_expiry(),

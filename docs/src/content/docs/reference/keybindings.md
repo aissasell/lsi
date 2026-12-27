@@ -102,7 +102,14 @@ Create `$HOME/.config/lsi/keybinds.toml` and override only the actions you want 
 | `search_confirm` | `Enter` | Search | Lock current filter and return to normal navigation |
 | `—` | `Backspace` | Search | Delete last character of filter query |
 | `search_cancel` | `Esc` | Search | Clear search filter and return to normal navigation |
-| `cancel` | `Esc` | Normal | Clear multi-selection (if active), active filter (if non-empty), or pending yank/cut clipboard, or exit without changing directory |
+| `find` | `f` | Normal | Start or refine recursive search across current folder and subfolders |
+| `find_confirm` | `Enter` | Find | Lock recursive search results and return to normal navigation |
+| `find_toggle_ignore` | `Alt+i` | Find | Toggle `.gitignore` filtering on/off during recursive search |
+| `—` | `Up` / `Down`, `Ctrl+p` / `Ctrl+n` | Find | Move selection while typing in recursive search |
+| `—` | `Ctrl+u` | Find | Clear recursive search query |
+| `—` | `Backspace` | Find | Delete last character of recursive search query |
+| `find_cancel` | `Esc` | Find | Cancel recursive search and restore current folder view |
+| `cancel` | `Esc` | Normal | Clear multi-selection (if active), active filter (if non-empty), active recursive search, or pending yank/cut clipboard, or exit without changing directory |
 | `toggle_help` | `?` | Normal / Help | Toggle help modal |
 | `—` | `j` / `k` / `Up` / `Down` / `PageUp` / `PageDown` / `g` / `G` / `Home` / `End` / Mouse Scroll | Help | Scroll help modal vertically when content exceeds viewport |
 | `close_help` | `Esc` / `Enter` | Help | Close help modal |
@@ -176,6 +183,10 @@ toggle_dirs_first = "d"
 search = "/"
 search_confirm = "Enter"
 search_cancel = "Esc"
+find = "f"
+find_confirm = "Enter"
+find_cancel = "Esc"
+find_toggle_ignore = "Alt+i"
 cancel = "Esc"
 toggle_help = "?"
 close_help = ["Esc", "Enter"]

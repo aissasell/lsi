@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,7 @@ use crate::preview::{
     create_image_picker, picker_uses_kitty, ImagePickerHandle, ImageProtocol, PreviewConfig,
     PreviewData, PreviewRequest, PreviewWorker,
 };
+use crate::search::{score_match, SearchEntry, SearchEvent, SearchRequest, SearchWorker};
 use crate::theme::{Theme, ThemeName};
 
 fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
@@ -41,6 +43,7 @@ fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
 pub enum InputMode {
     Normal,
     Search,
+    Find,
     Help,
     OpenWith,
     ConfirmDelete,
@@ -200,6 +203,16 @@ pub struct App {
     metadata_req_id: u64,
     pub metadata_in_flight: bool,
     metadata_worker: Option<MetadataWorker>,
+    pub find_active: bool,
+    pub find_query: String,
+    pub find_respect_gitignore: bool,
+    pub find_in_flight: bool,
+    pub find_truncated: bool,
+    find_index: Vec<SearchEntry>,
+    find_rel_dirs: HashMap<PathBuf, String>,
+    find_worker: Option<SearchWorker>,
+    find_generation: u64,
+    find_cancel: Option<Arc<AtomicBool>>,
     image_picker: Option<Arc<ImagePickerHandle>>,
     image_picker_probed: bool,
     uses_kitty_graphics: bool,
@@ -402,6 +415,16 @@ impl App {
             metadata_req_id: 0,
             metadata_in_flight: false,
             metadata_worker: None,
+            find_active: false,
+            find_query: String::new(),
+            find_respect_gitignore: true,
+            find_in_flight: false,
+            find_truncated: false,
+            find_index: Vec::new(),
+            find_rel_dirs: HashMap::new(),
+            find_worker: None,
+            find_generation: 0,
+            find_cancel: None,
             image_picker: initial_picker,
             image_picker_probed: false,
             uses_kitty_graphics: false,
@@ -447,9 +470,29 @@ impl App {
         self.show_permissions || self.show_ownership || self.show_time || self.show_size
     }
 
+    /// Returns the root-relative parent directory prefix for `path` when recursive find is active.
+    pub fn find_rel_dir(&self, path: &Path) -> Option<&str> {
+        if self.find_active {
+            self.find_rel_dirs.get(path).map(String::as_str)
+        } else {
+            None
+        }
+    }
+
+    fn active_entries(&self) -> &[FileEntry] {
+        if self.find_active {
+            &self.visible_entries
+        } else {
+            &self.all_entries
+        }
+    }
+
     /// Computes the desired inline viewport height based on visible entries, capped at `max_rows`.
     pub fn desired_inline_height(&self) -> u16 {
-        if self.input_mode == InputMode::Help || self.side_pane != SidePane::None {
+        if self.input_mode == InputMode::Help
+            || self.side_pane != SidePane::None
+            || self.find_active
+        {
             return self.max_rows;
         }
         let entry_rows = u16::try_from(self.visible_entries.len().max(1)).unwrap_or(u16::MAX);
@@ -464,6 +507,7 @@ impl App {
         } else if matches!(
             self.input_mode,
             InputMode::Search
+                | InputMode::Find
                 | InputMode::ConfirmDelete
                 | InputMode::CreateItem
                 | InputMode::RenameItem
@@ -496,9 +540,20 @@ impl App {
             worker.clear_cache();
         }
         self.all_entries = entries;
-        let present: HashSet<&Path> = self.all_entries.iter().map(|e| e.path.as_path()).collect();
-        self.selected_paths.retain(|p| present.contains(p.as_path()));
-        self.refresh_visible_entries(preferred_name);
+        if self.find_active {
+            let present: HashSet<&Path> = self
+                .all_entries
+                .iter()
+                .map(|e| e.path.as_path())
+                .chain(self.find_index.iter().map(|se| se.entry.path.as_path()))
+                .collect();
+            self.selected_paths.retain(|p| present.contains(p.as_path()));
+            self.start_find_walk();
+        } else {
+            let present: HashSet<&Path> = self.all_entries.iter().map(|e| e.path.as_path()).collect();
+            self.selected_paths.retain(|p| present.contains(p.as_path()));
+            self.refresh_visible_entries(preferred_name);
+        }
         self.update_side_pane(true);
         Ok(())
     }
@@ -559,6 +614,139 @@ impl App {
     }
 
     /// Navigates to `target_dir`, updating history stacks and restoring selection.
+    /// Starts a fresh recursive search walk across `self.current_dir`.
+    pub fn start_find_walk(&mut self) {
+        if let Some(cancel) = self.find_cancel.take() {
+            cancel.store(true, AtomicOrdering::Relaxed);
+        }
+        self.find_index.clear();
+        self.find_rel_dirs.clear();
+        self.find_truncated = false;
+        self.find_generation = self.find_generation.wrapping_add(1);
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker = self.find_worker.get_or_insert_with(SearchWorker::new);
+        worker.request(SearchRequest {
+            generation: self.find_generation,
+            root: self.current_dir.clone(),
+            show_hidden: self.show_hidden,
+            respect_gitignore: self.find_respect_gitignore,
+            cancel: Arc::clone(&cancel),
+        });
+        self.find_cancel = Some(cancel);
+        self.find_in_flight = true;
+        self.refresh_find_results(None);
+    }
+
+    /// Cancels any in-flight recursive search walk while preserving current results.
+    pub fn cancel_find_walk(&mut self) {
+        if let Some(cancel) = self.find_cancel.take() {
+            cancel.store(true, AtomicOrdering::Relaxed);
+        }
+        self.find_in_flight = false;
+    }
+
+    /// Cancels any in-flight search walk and clears all recursive search state.
+    pub fn clear_find(&mut self) {
+        self.cancel_find_walk();
+        self.find_active = false;
+        self.find_query.clear();
+        self.find_index.clear();
+        self.find_rel_dirs.clear();
+        self.find_truncated = false;
+    }
+
+    /// Drains streamed results from the background search worker.
+    /// Returns `true` if any events for the active generation were applied.
+    pub fn poll_find_results(&mut self) -> bool {
+        let Some(ref worker) = self.find_worker else {
+            return false;
+        };
+        let events = worker.drain_events();
+        if events.is_empty() {
+            return false;
+        }
+
+        let mut updated = false;
+        for evt in events {
+            match evt {
+                SearchEvent::Batch {
+                    generation,
+                    entries,
+                } if generation == self.find_generation => {
+                    for se in entries {
+                        self.find_rel_dirs
+                            .insert(se.entry.path.clone(), se.rel_dir.clone());
+                        self.find_index.push(se);
+                    }
+                    updated = true;
+                }
+                SearchEvent::Finished {
+                    generation,
+                    truncated,
+                } if generation == self.find_generation => {
+                    self.find_in_flight = false;
+                    self.find_truncated = truncated;
+                    updated = true;
+                }
+                _ => {}
+            }
+        }
+
+        if updated && self.find_active {
+            self.refresh_find_results(None);
+        }
+        updated
+    }
+
+    /// Re-filters and ranks `visible_entries` from `find_index` using `find_query`.
+    pub fn refresh_find_results(&mut self, preferred_path: Option<&Path>) {
+        let current_selected = preferred_path
+            .map(Path::to_path_buf)
+            .or_else(|| self.selected_entry().map(|e| e.path.clone()));
+
+        let trimmed = self.find_query.trim();
+        let results: Vec<FileEntry> = if trimmed.is_empty() {
+            let mut entries: Vec<FileEntry> =
+                self.find_index.iter().map(|se| se.entry.clone()).collect();
+            sort_entries(
+                &mut entries,
+                self.sort_field,
+                self.sort_reverse,
+                self.dirs_first,
+            );
+            entries
+        } else {
+            let mut scored: Vec<(i32, usize, &SearchEntry)> = self
+                .find_index
+                .iter()
+                .filter_map(|se| score_match(trimmed, se).map(|s| (s, se.rel_path.len(), se)))
+                .collect();
+            scored.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.rel_path.cmp(&b.2.rel_path))
+            });
+            scored.into_iter().map(|(_, _, se)| se.entry.clone()).collect()
+        };
+
+        self.visible_entries = results;
+        if self.visible_entries.is_empty() {
+            self.table_state.select(None);
+        } else if let Some(target) = current_selected {
+            let idx = self
+                .visible_entries
+                .iter()
+                .position(|e| e.path == target)
+                .unwrap_or(0);
+            self.table_state.select(Some(idx));
+        } else {
+            self.table_state.select(Some(0));
+        }
+
+        self.update_side_pane(false);
+    }
+
     fn navigate_to(
         &mut self,
         target_dir: PathBuf,
@@ -568,10 +756,13 @@ impl App {
         let current = self.current_history_item();
         let prev_dir = self.current_dir.clone();
         let prev_query = std::mem::take(&mut self.search_query);
+        let prev_find = self.find_active;
+        self.find_active = false;
 
         self.current_dir = target_dir;
         match self.load_directory(preferred_name.as_deref()) {
             Ok(()) => {
+                self.clear_find();
                 if record_history {
                     self.back_stack.push(current);
                     self.forward_stack.clear();
@@ -581,6 +772,7 @@ impl App {
             Err(err) => {
                 self.current_dir = prev_dir;
                 self.search_query = prev_query;
+                self.find_active = prev_find;
                 self.set_status_message(format!("Cannot open directory: {err}"));
             }
         }
@@ -607,16 +799,20 @@ impl App {
         };
         let current = self.current_history_item();
         let fallback_dir = self.current_dir.clone();
+        let prev_find = self.find_active;
+        self.find_active = false;
         self.search_query.clear();
         self.current_dir = prev.dir;
 
         match self.load_directory(prev.selected_name.as_deref()) {
             Ok(()) => {
+                self.clear_find();
                 self.forward_stack.push(current);
                 self.clear_status_message();
             }
             Err(err) => {
                 self.current_dir = fallback_dir;
+                self.find_active = prev_find;
                 self.set_status_message(format!("History target unavailable: {err}"));
             }
         }
@@ -630,16 +826,20 @@ impl App {
         };
         let current = self.current_history_item();
         let fallback_dir = self.current_dir.clone();
+        let prev_find = self.find_active;
+        self.find_active = false;
         self.search_query.clear();
         self.current_dir = next.dir;
 
         match self.load_directory(next.selected_name.as_deref()) {
             Ok(()) => {
+                self.clear_find();
                 self.back_stack.push(current);
                 self.clear_status_message();
             }
             Err(err) => {
                 self.current_dir = fallback_dir;
+                self.find_active = prev_find;
                 self.set_status_message(format!("History target unavailable: {err}"));
             }
         }
@@ -664,7 +864,7 @@ impl App {
 
         if !self.selected_paths.is_empty() {
             let targets = self.collect_target_paths();
-            let valid = collect_valid_targets(&self.all_entries, &targets);
+            let valid = collect_valid_targets(self.active_entries(), &targets);
             if valid.is_empty() {
                 self.selected_paths.clear();
                 self.set_status_message("No valid items selected");
@@ -741,7 +941,7 @@ impl App {
     pub fn open_with_selected(&mut self) {
         let targets = if !self.selected_paths.is_empty() {
             let collected = self.collect_target_paths();
-            let valid = collect_valid_targets(&self.all_entries, &collected);
+            let valid = collect_valid_targets(self.active_entries(), &collected);
             if valid.is_empty() {
                 self.set_status_message("No valid items selected");
                 return;
@@ -783,7 +983,7 @@ impl App {
     pub fn open_in_editor(&mut self) -> AppAction {
         if !self.selected_paths.is_empty() {
             let collected = self.collect_target_paths();
-            let valid = collect_valid_targets(&self.all_entries, &collected);
+            let valid = collect_valid_targets(self.active_entries(), &collected);
             let files: Vec<PathBuf> = valid
                 .into_iter()
                 .filter(|p| !self.find_entry_by_path(p).is_some_and(|e| e.is_dir))
@@ -945,6 +1145,7 @@ impl App {
     pub fn handle_key(&mut self, key: KeyEvent) -> AppAction {
         match self.input_mode {
             InputMode::Search => self.handle_search_key(key),
+            InputMode::Find => self.handle_find_key(key),
             InputMode::Help => self.handle_help_key(key),
             InputMode::OpenWith => self.handle_open_with_key(key),
             InputMode::ConfirmDelete => self.handle_confirm_delete_key(key),
@@ -1172,6 +1373,71 @@ impl App {
         }
     }
 
+    fn handle_find_key(&mut self, key: KeyEvent) -> AppAction {
+        if self.keybinds.matches_force_quit(key) {
+            return self.quit_action(false);
+        }
+        if Keybinds::matches(&self.keybinds.find_cancel, key) {
+            self.clear_find();
+            self.input_mode = InputMode::Normal;
+            self.refresh_visible_entries(None);
+            self.set_status_message("Find cleared");
+            return AppAction::None;
+        }
+        if Keybinds::matches(&self.keybinds.find_confirm, key) {
+            self.input_mode = InputMode::Normal;
+            return AppAction::None;
+        }
+        if Keybinds::matches(&self.keybinds.find_toggle_ignore, key) {
+            self.find_respect_gitignore = !self.find_respect_gitignore;
+            self.start_find_walk();
+            self.set_status_message(if self.find_respect_gitignore {
+                "Find ignore rules: gitignore"
+            } else {
+                "Find ignore rules: off (all files)"
+            });
+            return AppAction::None;
+        }
+        match key.code {
+            KeyCode::Up => {
+                self.move_selection(-1);
+                AppAction::None
+            }
+            KeyCode::Down => {
+                self.move_selection(1);
+                AppAction::None
+            }
+            KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.move_selection(-1);
+                AppAction::None
+            }
+            KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.move_selection(1);
+                AppAction::None
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.find_query.clear();
+                self.refresh_find_results(None);
+                AppAction::None
+            }
+            KeyCode::Backspace => {
+                self.find_query.pop();
+                self.refresh_find_results(None);
+                AppAction::None
+            }
+            KeyCode::Char(ch)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.find_query.push(ch);
+                self.refresh_find_results(None);
+                AppAction::None
+            }
+            _ => AppAction::None,
+        }
+    }
+
     fn handle_normal_key(&mut self, key: KeyEvent) -> AppAction {
         let Some(action) = self.keybinds.resolve_normal(key) else {
             return AppAction::None;
@@ -1255,7 +1521,11 @@ impl App {
             // Column & view toggles
             NormalAction::ToggleHidden => {
                 self.show_hidden = !self.show_hidden;
-                self.refresh_visible_entries(None);
+                if self.find_active {
+                    self.start_find_walk();
+                } else {
+                    self.refresh_visible_entries(None);
+                }
                 self.set_status_message(format!(
                     "Hidden files: {}",
                     if self.show_hidden { "shown" } else { "hidden" }
@@ -1357,13 +1627,21 @@ impl App {
             }
             NormalAction::CycleSort => {
                 self.sort_field = self.sort_field.next();
-                self.refresh_visible_entries(None);
+                if self.find_active {
+                    self.refresh_find_results(None);
+                } else {
+                    self.refresh_visible_entries(None);
+                }
                 self.set_status_message(format!("Sort: {}", self.sort_field.as_str()));
                 AppAction::None
             }
             NormalAction::ToggleReverseSort => {
                 self.sort_reverse = !self.sort_reverse;
-                self.refresh_visible_entries(None);
+                if self.find_active {
+                    self.refresh_find_results(None);
+                } else {
+                    self.refresh_visible_entries(None);
+                }
                 self.set_status_message(format!(
                     "Sort order: {}",
                     if self.sort_reverse {
@@ -1376,7 +1654,11 @@ impl App {
             }
             NormalAction::ToggleDirsFirst => {
                 self.dirs_first = !self.dirs_first;
-                self.refresh_visible_entries(None);
+                if self.find_active {
+                    self.refresh_find_results(None);
+                } else {
+                    self.refresh_visible_entries(None);
+                }
                 self.set_status_message(format!(
                     "Directories first: {}",
                     if self.dirs_first { "on" } else { "off" }
@@ -1412,7 +1694,20 @@ impl App {
                 AppAction::None
             }
             NormalAction::Search => {
+                if self.find_active {
+                    self.clear_find();
+                    self.refresh_visible_entries(None);
+                }
                 self.input_mode = InputMode::Search;
+                AppAction::None
+            }
+            NormalAction::Find => {
+                self.search_query.clear();
+                self.input_mode = InputMode::Find;
+                if !self.find_active || (self.find_index.is_empty() && !self.find_in_flight) {
+                    self.find_active = true;
+                    self.start_find_walk();
+                }
                 AppAction::None
             }
             NormalAction::Cancel => {
@@ -1424,6 +1719,11 @@ impl App {
                     self.search_query.clear();
                     self.refresh_visible_entries(None);
                     self.set_status_message("Filter cleared");
+                    AppAction::None
+                } else if self.find_active {
+                    self.clear_find();
+                    self.refresh_visible_entries(None);
+                    self.set_status_message("Find cleared");
                     AppAction::None
                 } else if let Some(clip) = self.clipboard.take() {
                     self.set_status_message(match clip.mode {
@@ -1584,7 +1884,7 @@ impl App {
         let paths = self.collect_copy_paths();
         let entry_paths: Vec<PathBuf> = paths
             .iter()
-            .filter(|p| self.all_entries.iter().any(|e| &e.path == *p))
+            .filter(|p| self.active_entries().iter().any(|e| &e.path == *p))
             .cloned()
             .collect();
         let formatted: Vec<String> = paths
@@ -1999,9 +2299,42 @@ impl App {
                     }
                 }
                 if let Some(mem) = self.dir_selection_memory.remove(&old_path) {
-                    self.dir_selection_memory.insert(new_path, mem);
+                    self.dir_selection_memory.insert(new_path.clone(), mem);
                 }
-                if let Err(err) = self.load_directory(Some(&trimmed)) {
+                if self.find_active {
+                    let new_rel_path = new_path
+                        .strip_prefix(&self.current_dir)
+                        .map(|r| r.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_else(|_| trimmed.clone());
+                    let new_rel_dir = match new_rel_path.rfind('/') {
+                        Some(idx) => new_rel_path[..=idx].to_string(),
+                        None => String::new(),
+                    };
+                    if let Some(se) = self
+                        .find_index
+                        .iter_mut()
+                        .find(|se| se.entry.path == old_path)
+                    {
+                        se.entry.path = new_path.clone();
+                        se.entry.name = trimmed.clone();
+                        se.entry.extension = if se.entry.is_dir {
+                            String::new()
+                        } else {
+                            Path::new(&trimmed)
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .map(str::to_ascii_lowercase)
+                                .unwrap_or_default()
+                        };
+                        se.entry.is_hidden = trimmed.starts_with('.');
+                        se.rel_path = new_rel_path;
+                        se.rel_dir = new_rel_dir.clone();
+                    }
+                    self.find_rel_dirs.remove(&old_path);
+                    self.find_rel_dirs.insert(new_path.clone(), new_rel_dir);
+                    self.refresh_find_results(Some(&new_path));
+                    self.set_status_message(format!("Renamed to: {trimmed}"));
+                } else if let Err(err) = self.load_directory(Some(&trimmed)) {
                     self.set_status_message(format!("Renamed, reload failed: {err}"));
                 } else {
                     self.set_status_message(format!("Renamed to: {trimmed}"));
@@ -2019,8 +2352,13 @@ impl App {
         }
         let removed_set: HashSet<&PathBuf> = removed.iter().collect();
         self.selected_paths.retain(|p| !removed_set.contains(p));
+        if !self.find_index.is_empty() {
+            self.find_index
+                .retain(|se| !removed_set.contains(&se.entry.path));
+        }
         for path in removed {
             self.entry_messages.remove(path);
+            self.find_rel_dirs.remove(path);
         }
         if let Some(ref mut clip) = self.clipboard {
             clip.paths.retain(|p| !removed_set.contains(p));
@@ -2031,6 +2369,16 @@ impl App {
     }
 
     fn reload_after_removal(&mut self, prev_idx: usize, prev_name: Option<&str>) {
+        if self.find_active {
+            self.refresh_find_results(None);
+            if self.visible_entries.is_empty() {
+                return;
+            }
+            let clamped = prev_idx.min(self.visible_entries.len() - 1);
+            self.table_state.select(Some(clamped));
+            self.update_side_pane(false);
+            return;
+        }
         if let Err(err) = self.load_directory(None) {
             self.set_status_message(format!("Reload failed: {err}"));
             return;
@@ -2073,6 +2421,7 @@ impl App {
 
     /// Cleans transient interactive UI state before clearing the TUI on exit when `list_on_exit` is enabled.
     pub fn prepare_list_on_exit(&mut self) {
+        self.cancel_find_walk();
         self.side_pane = SidePane::None;
         self.preview_path = None;
         self.preview_data = PreviewData::Empty;
@@ -3965,6 +4314,114 @@ prepend_rules = [
         assert_eq!(app.clipboard.as_ref().unwrap().mode, ClipboardMode::Cut);
         assert!(app.status_message.is_none());
         assert!(app.status_message_expires_at.is_none());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn find_recursive_search_filters_locks_ignores_cancels_and_operates_on_nested_items() {
+        let root = std::env::temp_dir().join(format!("lsi_app_find_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("sub/deep")).unwrap();
+        fs::create_dir_all(root.join("sub/other_dir")).unwrap();
+        fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        fs::write(root.join("alpha.txt"), "root").unwrap();
+        fs::write(root.join("sub/deep/target_file.rs"), "fn main() {}").unwrap();
+        fs::write(root.join("sub/deep/debug.log"), "ignored").unwrap();
+        fs::write(root.join("sub/other_dir/inside.txt"), "inside").unwrap();
+
+        let wait_find = |app: &mut App| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while app.find_in_flight && Instant::now() < deadline {
+                app.poll_find_results();
+                if app.find_in_flight {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            assert!(!app.find_in_flight, "find worker did not finish in time");
+        };
+
+        let args = Args::try_parse_from(["lsi", root.to_str().unwrap()]).unwrap();
+        let mut app = App::new_with_config(args, LoadedConfig::default()).unwrap();
+
+        // Launch recursive search with 'f'
+        app.handle_key(KeyEvent::from(KeyCode::Char('f')));
+        assert_eq!(app.input_mode, InputMode::Find);
+        assert!(app.find_active);
+        assert!(app.find_respect_gitignore);
+        wait_find(&mut app);
+
+        assert!(app
+            .find_index
+            .iter()
+            .any(|se| se.rel_path == "sub/deep/target_file.rs"));
+        assert!(!app
+            .find_index
+            .iter()
+            .any(|se| se.rel_path == "sub/deep/debug.log"));
+
+        // Type query to filter matched nested file
+        for ch in "target".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(ch)));
+        }
+        assert_eq!(app.visible_entries.len(), 1);
+        assert_eq!(app.visible_entries[0].name, "target_file.rs");
+        assert_eq!(
+            app.find_rel_dir(&app.visible_entries[0].path),
+            Some("sub/deep/")
+        );
+
+        // Toggle .gitignore off via Alt+i and verify debug.log is discovered
+        app.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::ALT));
+        assert!(!app.find_respect_gitignore);
+        wait_find(&mut app);
+        app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        for ch in "debug.log".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(ch)));
+        }
+        assert_eq!(app.visible_entries.len(), 1);
+        assert_eq!(app.visible_entries[0].name, "debug.log");
+
+        // Enter locks results in Normal mode
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(app.input_mode, InputMode::Normal);
+        assert!(app.find_active);
+
+        // Rename nested matched file in place
+        app.handle_key(KeyEvent::from(KeyCode::Char('r')));
+        assert_eq!(app.input_mode, InputMode::RenameItem);
+        app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        for ch in "renamed_debug.log".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(ch)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert!(root.join("sub/deep/renamed_debug.log").exists());
+        assert_eq!(app.visible_entries.len(), 1);
+        assert_eq!(app.visible_entries[0].name, "renamed_debug.log");
+        assert_eq!(
+            app.find_rel_dir(&app.visible_entries[0].path),
+            Some("sub/deep/")
+        );
+
+        // Esc in Normal mode clears active find and restores root directory entries
+        let esc_action = app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert!(matches!(esc_action, AppAction::None));
+        assert!(!app.find_active);
+        assert!(app.visible_entries.iter().any(|e| e.name == "alpha.txt"));
+
+        // Enter on a matched directory navigates into it and exits find
+        app.handle_key(KeyEvent::from(KeyCode::Char('f')));
+        wait_find(&mut app);
+        for ch in "other_dir".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(ch)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Enter)); // lock
+        assert!(app.find_active);
+        assert_eq!(app.selected_entry().unwrap().name, "other_dir");
+        app.handle_key(KeyEvent::from(KeyCode::Enter)); // enter matched directory
+        assert!(!app.find_active);
+        assert!(app.current_dir.ends_with("other_dir"));
+        assert!(app.visible_entries.iter().any(|e| e.name == "inside.txt"));
 
         let _ = fs::remove_dir_all(&root);
     }
